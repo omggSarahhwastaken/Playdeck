@@ -305,6 +305,8 @@
                             Click="EditRows_Click"/>
                     <Button Content="Clean up duplicates" Style="{StaticResource SceneMenuButton}"
                             Click="CleanDuplicates_Click"/>
+                    <Button Content="Check for missing games" Style="{StaticResource SceneMenuButton}"
+                            Click="CheckMissing_Click"/>
                     <Button x:Name="MenuRobloxButton" Content="Log in with Roblox"
                             Style="{StaticResource SceneMenuButton}" Click="RobloxLogin_Click"/>
                     <Button x:Name="MenuWatchbloxButton" Content="Use Watchblox login"

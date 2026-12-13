@@ -18,6 +18,20 @@ namespace Playdeck.Services
         public string SteamName = "";
     }
 
+    public class SteamInstall
+    {
+        public long AppId;
+        public string InstallDir = "";
+        public string ManifestPath = "";
+    }
+
+    public class EpicInstall
+    {
+        public string Name = "";
+        public string InstallLocation = "";
+        public string LaunchExe = "";
+    }
+
     public static class Scanner
     {
         private static readonly string[] SkipDirs =
@@ -147,6 +161,76 @@ namespace Playdeck.Services
             return pending;
         }
 
+        // Every Steam game that still has a manifest and an install
+        // folder, keyed by app id. Used to check for missing games.
+        public static Dictionary<long, SteamInstall> SteamInstalls()
+        {
+            var installs = new Dictionary<long, SteamInstall>();
+            foreach (string lib in SteamLibraryFolders())
+            {
+                string steamapps = Path.Combine(lib, "steamapps");
+                string[] manifests;
+                try { manifests = Directory.GetFiles(steamapps, "appmanifest_*.acf"); }
+                catch { continue; }
+                foreach (string manifest in manifests)
+                {
+                    try
+                    {
+                        string text = File.ReadAllText(manifest);
+                        long appId = ParseLong(text, "appid");
+                        string installDir = ParseString(text, "installdir");
+                        if (appId <= 0 || string.IsNullOrEmpty(installDir)) continue;
+                        string dir = Path.Combine(steamapps, "common", installDir);
+                        if (!Directory.Exists(dir)) continue;
+                        installs[appId] = new SteamInstall
+                        {
+                            AppId = appId,
+                            InstallDir = dir,
+                            ManifestPath = manifest,
+                        };
+                    }
+                    catch { }
+                }
+            }
+            return installs;
+        }
+
+        // Epic installs from the launcher manifests, when they exist.
+        public static List<EpicInstall> EpicInstalls()
+        {
+            var installs = new List<EpicInstall>();
+            string manifests = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+                "Epic", "EpicGamesLauncher", "Data", "Manifests");
+            string[] files;
+            try { files = Directory.GetFiles(manifests, "*.item"); }
+            catch { return installs; }
+            foreach (string file in files)
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                    var root = doc.RootElement;
+                    string Text(string key) =>
+                        root.TryGetProperty(key, out var v)
+                            && v.ValueKind == JsonValueKind.String
+                            ? v.GetString() ?? "" : "";
+                    string location = Text("InstallLocation");
+                    if (string.IsNullOrEmpty(location)) continue;
+                    string launch = Text("LaunchExecutable");
+                    installs.Add(new EpicInstall
+                    {
+                        Name = Text("DisplayName"),
+                        InstallLocation = location,
+                        LaunchExe = string.IsNullOrEmpty(launch) ? ""
+                            : Path.Combine(location, launch),
+                    });
+                }
+                catch { }
+            }
+            return installs;
+        }
+
         private static long ParseLong(string text, string key)
         {
             var m = Regex.Match(text, "\"" + key + "\"\\s+\"(\\d+)\"");
@@ -206,30 +290,9 @@ namespace Playdeck.Services
                 @"C:\Epic Games", @"D:\Epic Games",
             };
             // Epic install manifests point at real install folders.
-            string epicManifests = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-                "Epic", "EpicGamesLauncher", "Data", "Manifests");
-            if (Directory.Exists(epicManifests))
-            {
-                try
-                {
-                    foreach (string file in Directory.GetFiles(epicManifests, "*.item"))
-                    {
-                        try
-                        {
-                            using var doc = JsonDocument.Parse(File.ReadAllText(file));
-                            if (doc.RootElement.TryGetProperty("InstallLocation", out var loc)
-                                && loc.ValueKind == JsonValueKind.String)
-                            {
-                                string p = loc.GetString() ?? "";
-                                if (Directory.Exists(p)) roots.Add(p);
-                            }
-                        }
-                        catch { }
-                    }
-                }
-                catch { }
-            }
+            foreach (var epic in EpicInstalls())
+                if (Directory.Exists(epic.InstallLocation))
+                    roots.Add(epic.InstallLocation);
             return roots.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
         }
 

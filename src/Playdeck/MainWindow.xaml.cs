@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -48,6 +49,8 @@ namespace Playdeck
         private readonly Dictionary<string, PerformanceCounter> _gpuCounters =
             new Dictionary<string, PerformanceCounter>();
         private DateTime _gpuCountersAt = DateTime.MinValue;
+        private string _diskWarning = "";
+        private DateTime _diskCheckedAt = DateTime.MinValue;
         private readonly ScaleTransform _bgZoom = new ScaleTransform(1.03, 1.03);
         private readonly TranslateTransform _bgPan = new TranslateTransform();
         private readonly DispatcherTimer _panTimer = new DispatcherTimer();
@@ -1019,6 +1022,11 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.2"] = new[]
+            {
+                "Check for missing games in the menu, re-find or remove them",
+                "Vitals corner warns when a drive is running low on space",
+            },
             ["0.2.1"] = new[]
             {
                 "Playdeck now minimizes when a game launches and starts with Windows by default. Both can be changed in Settings.",
@@ -1207,6 +1215,289 @@ namespace Playdeck
                 + (extra == 1 ? "entry." : "entries."));
         }
 
+        private class MissingGame
+        {
+            public GameEntry Game;
+            public string OldPath = "";
+            public string Note = "";
+        }
+
+        // True when the file is there. Anything odd, a dead drive, no
+        // permission, a path that makes no sense, counts as missing
+        // and says why.
+        private bool PathExists(string path, out string note)
+        {
+            note = "";
+            try
+            {
+                if (File.Exists(path)) return true;
+                string root = Path.GetPathRoot(path);
+                if (!string.IsNullOrEmpty(root)
+                    && !Directory.Exists(root))
+                    note = "That drive is not available.";
+                return false;
+            }
+            catch
+            {
+                note = "Could not check this path.";
+                return false;
+            }
+        }
+
+        private List<MissingGame> FindMissingGames()
+        {
+            var missing = new List<MissingGame>();
+            var steam = Scanner.SteamInstalls();
+            var epic = Scanner.EpicInstalls();
+            foreach (var game in _data.Games)
+            {
+                if (game.Kind == "roblox") continue;
+                if (game.Kind == "steam" && game.SteamAppId > 0)
+                {
+                    if (steam.TryGetValue(game.SteamAppId, out var install))
+                    {
+                        // Steam still has it. Quietly fix a stale exe
+                        // path if the real one is easy to find.
+                        if (!string.IsNullOrEmpty(game.ExePath)
+                            && !PathExists(game.ExePath, out _))
+                        {
+                            var entry = Catalog.ByKey(game.CatalogKey)
+                                ?? Catalog.BySteamAppId(game.SteamAppId);
+                            string exe = entry != null
+                                ? Scanner.FindExeIn(install.InstallDir,
+                                    entry.ExeNames, 3) : "";
+                            if (!string.IsNullOrEmpty(exe))
+                            {
+                                game.ExePath = exe;
+                                Store.Save(_data);
+                            }
+                        }
+                        continue;
+                    }
+                    missing.Add(new MissingGame
+                    {
+                        Game = game,
+                        OldPath = !string.IsNullOrEmpty(game.ExePath)
+                            ? game.ExePath
+                            : "Steam app " + game.SteamAppId,
+                        Note = "Steam does not have it installed anymore.",
+                    });
+                    continue;
+                }
+                if (string.IsNullOrEmpty(game.ExePath))
+                {
+                    missing.Add(new MissingGame
+                    {
+                        Game = game,
+                        OldPath = "No file saved for this game.",
+                    });
+                    continue;
+                }
+                if (PathExists(game.ExePath, out string note)) continue;
+                // Epic may have moved it. Say so, re-find can use it.
+                var moved = epic.FirstOrDefault(e =>
+                    !string.IsNullOrEmpty(e.LaunchExe)
+                    && PathExists(e.LaunchExe, out _)
+                    && (string.Equals(Path.GetFileName(e.LaunchExe),
+                            Path.GetFileName(game.ExePath),
+                            StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(e.Name, game.Name,
+                            StringComparison.OrdinalIgnoreCase)));
+                missing.Add(new MissingGame
+                {
+                    Game = game,
+                    OldPath = game.ExePath,
+                    Note = moved != null
+                        ? "Epic has it at a new place. Re-find can fix it."
+                        : note,
+                });
+            }
+            return missing;
+        }
+
+        private void CheckMissing_Click(object sender, RoutedEventArgs e)
+        {
+            ClosePanel(MenuPanel);
+            var missing = FindMissingGames();
+            if (missing.Count == 0)
+            {
+                ShowToast("All games found.");
+                return;
+            }
+            ShowMissingGames(missing, 0, 0);
+        }
+
+        private void ShowMissingGames(List<MissingGame> missing,
+            int fixedCount, int removedCount)
+        {
+            if (missing.Count == 0)
+            {
+                CloseDialog(true);
+                RenderAll();
+                if (fixedCount + removedCount > 0)
+                    ShowToast("Done. Fixed " + fixedCount + ", removed "
+                        + removedCount + ".");
+                return;
+            }
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Missing games"));
+                panel.Children.Add(DialogBody(
+                    missing.Count + (missing.Count == 1
+                        ? " game could" : " games could")
+                    + " not be found where Playdeck expects. "
+                    + "Re-find points it at the right file. "
+                    + "Removing only takes it out of Playdeck, "
+                    + "nothing gets uninstalled."));
+                foreach (var item in missing.ToList())
+                {
+                    var game = item.Game;
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = game.Name,
+                        FontSize = 20,
+                        FontWeight = FontWeights.SemiBold,
+                        Margin = new Thickness(0, 14, 0, 2),
+                    });
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = item.OldPath
+                            + (string.IsNullOrEmpty(item.Note)
+                                ? "" : "\n" + item.Note),
+                        FontSize = 14,
+                        Foreground = new SolidColorBrush(
+                            Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                    var row = new StackPanel
+                    {
+                        Orientation = Orientation.Horizontal,
+                        Margin = new Thickness(0, 8, 0, 0),
+                    };
+                    Button Small(string text, Action click)
+                    {
+                        var button = new Button
+                        {
+                            Content = text,
+                            Margin = new Thickness(0, 0, 10, 0),
+                            Padding = new Thickness(16, 7, 16, 7),
+                        };
+                        button.Click += (s, ev) => click();
+                        return button;
+                    }
+                    row.Children.Add(Small("Re-find", () =>
+                    {
+                        if (RefindGame(game))
+                        {
+                            missing.Remove(item);
+                            Store.Save(_data);
+                            RenderAll();
+                            ShowMissingGames(missing,
+                                fixedCount + 1, removedCount);
+                        }
+                    }));
+                    row.Children.Add(Small("Remove from library", () =>
+                    {
+                        _data.Games.Remove(game);
+                        foreach (var r in _data.Rows)
+                            r.GameIds.Remove(game.Id);
+                        if (_selected == game) _selected = null;
+                        missing.Remove(item);
+                        Store.Save(_data);
+                        RenderAll();
+                        ShowMissingGames(missing,
+                            fixedCount, removedCount + 1);
+                    }));
+                    row.Children.Add(Small("Keep", () =>
+                    {
+                        missing.Remove(item);
+                        ShowMissingGames(missing,
+                            fixedCount, removedCount);
+                    }));
+                    panel.Children.Add(row);
+                }
+                panel.Children.Add(DialogButtons(
+                    ("Done", true, () =>
+                    {
+                        CloseDialog(true);
+                        RenderAll();
+                        if (fixedCount + removedCount > 0)
+                            ShowToast("Done. Fixed " + fixedCount
+                                + ", removed " + removedCount + ".");
+                    })));
+            });
+            var buttons = new List<Button>();
+            CollectButtons(DialogContent, buttons);
+            buttons.FirstOrDefault()?.Focus();
+        }
+
+        // Point a missing game at where it really is now. Playtime,
+        // favorites, rows and art all stay as they are.
+        private bool RefindGame(GameEntry game)
+        {
+            if (game.Kind == "steam" && game.SteamAppId > 0)
+            {
+                var steam = Scanner.SteamInstalls();
+                if (!steam.TryGetValue(game.SteamAppId, out var install))
+                {
+                    ShowToast("Steam still does not have "
+                        + game.Name + " installed.");
+                    return false;
+                }
+                var entry = Catalog.ByKey(game.CatalogKey)
+                    ?? Catalog.BySteamAppId(game.SteamAppId);
+                string exe = entry != null
+                    ? Scanner.FindExeIn(install.InstallDir,
+                        entry.ExeNames, 3) : "";
+                if (!string.IsNullOrEmpty(exe)) game.ExePath = exe;
+                ShowToast("Found " + game.Name + " in Steam.");
+                return true;
+            }
+            var epic = Scanner.EpicInstalls().FirstOrDefault(e =>
+                !string.IsNullOrEmpty(e.LaunchExe)
+                && PathExists(e.LaunchExe, out _)
+                && (string.Equals(Path.GetFileName(e.LaunchExe),
+                        Path.GetFileName(game.ExePath ?? ""),
+                        StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(e.Name, game.Name,
+                        StringComparison.OrdinalIgnoreCase)));
+            if (epic != null)
+            {
+                game.ExePath = epic.LaunchExe;
+                if (string.IsNullOrEmpty(game.ArtCustom))
+                    game.ArtCustom = ArtCache.ExtractExeIcon(
+                        game.ExePath, game.Id);
+                ShowToast("Found " + game.Name + " through Epic.");
+                return true;
+            }
+            var dlg = new Microsoft.Win32.OpenFileDialog
+            {
+                Filter = "Programs (*.exe)|*.exe|All files (*.*)|*.*",
+                Title = "Pick the file for " + game.Name,
+            };
+            try
+            {
+                string folder = Path.GetDirectoryName(game.ExePath ?? "");
+                if (!string.IsNullOrEmpty(folder)
+                    && Directory.Exists(folder))
+                    dlg.InitialDirectory = folder;
+            }
+            catch { }
+            if (dlg.ShowDialog() != true) return false;
+            if (!PathExists(dlg.FileName, out _))
+            {
+                ShowToast("That file could not be found either.");
+                return false;
+            }
+            game.ExePath = dlg.FileName;
+            if (game.Kind != "manual") game.Kind = "exe";
+            if (string.IsNullOrEmpty(game.ArtCustom))
+                game.ArtCustom = ArtCache.ExtractExeIcon(
+                    game.ExePath, game.Id);
+            ShowToast("Found " + game.Name + ".");
+            return true;
+        }
+
         private void LaunchGame(GameEntry game)
         {
             try
@@ -1340,6 +1631,18 @@ namespace Playdeck
             if (DialogOverlay.Visibility == Visibility.Visible)
             {
                 if (e.Key == Key.Escape) CloseDialog(false);
+                else if ((e.Key == Key.Up || e.Key == Key.Down
+                        || e.Key == Key.Left || e.Key == Key.Right)
+                    && !(Keyboard.FocusedElement is TextBox))
+                {
+                    var items = new List<Button>();
+                    CollectButtons(DialogContent, items);
+                    items = items.Where(b => b.IsEnabled
+                        && b.Visibility == Visibility.Visible).ToList();
+                    PadMoveFocus(items,
+                        e.Key == Key.Down || e.Key == Key.Right ? 1 : -1);
+                    e.Handled = true;
+                }
                 return;
             }
             if (PanelOpen)
@@ -2806,10 +3109,82 @@ namespace Playdeck
                     { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
                 uint ram = GlobalMemoryStatusEx(ref mem) ? mem.MemoryLoad : 0;
                 string gpu = GpuUtilization();
-                VitalsText.Text = "CPU " + Math.Round(Math.Clamp(cpu, 0, 100))
-                    + "%   " + gpu + "   RAM " + ram + "%";
+                VitalsText.Inlines.Clear();
+                VitalsText.Inlines.Add(new Run(
+                    "CPU " + Math.Round(Math.Clamp(cpu, 0, 100))
+                    + "%   " + gpu + "   RAM " + ram + "%"));
+                string disk = DiskWarning();
+                if (!string.IsNullOrEmpty(disk))
+                    VitalsText.Inlines.Add(new Run("   " + disk)
+                    {
+                        Foreground = new SolidColorBrush(
+                            Color.FromRgb(0xF5, 0xB0, 0x4C)),
+                    });
             }
             catch { }
+        }
+
+        // Only shows when a drive that holds games, or the system
+        // drive, is under 10% free or under 25 GB free. Checked at
+        // most once a minute, the rest of vitals runs every 2s.
+        private string DiskWarning()
+        {
+            if ((DateTime.UtcNow - _diskCheckedAt).TotalSeconds < 60)
+                return _diskWarning;
+            _diskCheckedAt = DateTime.UtcNow;
+            _diskWarning = "";
+            try
+            {
+                var roots = new HashSet<string>(
+                    StringComparer.OrdinalIgnoreCase);
+                void AddRoot(string path)
+                {
+                    try
+                    {
+                        string root = Path.GetPathRoot(path ?? "");
+                        if (!string.IsNullOrEmpty(root)) roots.Add(root);
+                    }
+                    catch { }
+                }
+                AddRoot(Environment.SystemDirectory);
+                foreach (var game in _data.Games) AddRoot(game.ExePath);
+                foreach (string lib in Scanner.SteamLibraryFolders())
+                    AddRoot(lib);
+                string worstRoot = "";
+                long worstFree = long.MaxValue;
+                foreach (string root in roots)
+                {
+                    try
+                    {
+                        var drive = new DriveInfo(root);
+                        if (!drive.IsReady
+                            || drive.DriveType != DriveType.Fixed)
+                            continue;
+                        long free = drive.AvailableFreeSpace;
+                        long total = drive.TotalSize;
+                        bool low = free < 25L * 1024 * 1024 * 1024
+                            || (total > 0 && free < total / 10);
+                        if (low && free < worstFree)
+                        {
+                            worstFree = free;
+                            worstRoot = root;
+                        }
+                    }
+                    catch { }
+                }
+                if (!string.IsNullOrEmpty(worstRoot))
+                {
+                    string letter = worstRoot.TrimEnd('\\', '/');
+                    double gb = worstFree / 1073741824.0;
+                    _diskWarning = "DISK " + letter + " "
+                        + (gb >= 1
+                            ? Math.Round(gb) + " GB free"
+                            : Math.Round(worstFree / 1048576.0)
+                                + " MB free");
+                }
+            }
+            catch { _diskWarning = ""; }
+            return _diskWarning;
         }
 
         // GPU use from the Windows GPU Engine counters, matched to
