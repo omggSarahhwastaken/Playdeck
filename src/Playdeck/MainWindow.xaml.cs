@@ -149,6 +149,17 @@ namespace Playdeck
                 _data.Settings.AccentDefaultMigrated = true;
                 Store.Save(_data);
             }
+            if (!_data.Settings.LaunchDefaultsMigrated)
+            {
+                // Minimize on launch and start with Windows are the
+                // defaults now, including old installs. One time only,
+                // after this the Settings choices stick.
+                _data.Settings.OnGameLaunch = "Minimize";
+                _data.Settings.StartWithWindows = true;
+                _data.Settings.LaunchDefaultsMigrated = true;
+                Store.Save(_data);
+                SetStartWithWindows(true);
+            }
             _steamUpdates = Scanner.SteamUpdatesPending();
             var ordered = OrderedGames();
             if (ordered.Count > 0) _selected = ordered[0];
@@ -1008,6 +1019,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.1"] = new[]
+            {
+                "Playdeck now minimizes when a game launches and starts with Windows by default. Both can be changed in Settings.",
+            },
             ["0.2.0"] = new[]
             {
                 "Unselected games dim down so the picked one stands out",

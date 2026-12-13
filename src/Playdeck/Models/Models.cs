@@ -76,8 +76,9 @@ namespace Playdeck.Models
         public bool Clock24 { get; set; }
         public string BackgroundDim { get; set; } = "Medium";
         public string TileSize { get; set; } = "Medium";
-        public bool StartWithWindows { get; set; }
-        public string OnGameLaunch { get; set; } = "Stay open";
+        public bool StartWithWindows { get; set; } = true;
+        public string OnGameLaunch { get; set; } = "Minimize";
+        public bool LaunchDefaultsMigrated { get; set; }
         public bool ShowVitals { get; set; } = true;
         public bool VitalsDefaultMigrated { get; set; }
         public string AccentColor { get; set; } = "Teal";
