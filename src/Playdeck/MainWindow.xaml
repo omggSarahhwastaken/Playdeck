@@ -123,11 +123,11 @@
             </StackPanel>
 
             <!-- music player, bottom left -->
-            <Border x:Name="MusicPanel" Width="262" Height="96"
+            <Border x:Name="MusicPanel" Width="262"
                     HorizontalAlignment="Left" VerticalAlignment="Bottom"
                     Margin="24,0,0,24" Background="#D10A0E13" BorderBrush="#2E3742"
                     BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
-                <Grid Margin="12">
+                <Grid Margin="12,10,12,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="48"/>
                         <ColumnDefinition Width="*"/>
@@ -139,7 +139,7 @@
                                    TextTrimming="CharacterEllipsis"/>
                         <TextBlock x:Name="MusicArtist" FontSize="15" Foreground="#8F98A3"
                                    TextTrimming="CharacterEllipsis"/>
-                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                             <Button Style="{StaticResource GhostButton}" Padding="4"
                                     Click="MusicPrev_Click" ToolTip="Previous">
                                 <Path Data="M3,3 H7 V21 H3 Z M21,3 L10,12 L21,21 Z"
