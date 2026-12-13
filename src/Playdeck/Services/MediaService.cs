@@ -1,0 +1,133 @@
+using System;
+using System.Threading.Tasks;
+using Windows.Media.Control;
+using Windows.Storage.Streams;
+
+namespace Playdeck.Services
+{
+    public class NowPlaying
+    {
+        public string Title = "";
+        public string Artist = "";
+        public byte[] Thumbnail;
+        public bool IsPlaying;
+        public double PositionSeconds;
+        public double DurationSeconds;
+    }
+
+    // Now playing from the Windows media controls (Spotify etc).
+    public class MediaService
+    {
+        private GlobalSystemMediaTransportControlsSessionManager _manager;
+        private GlobalSystemMediaTransportControlsSession _session;
+
+        public event Action<NowPlaying> Changed;
+
+        public async Task StartAsync()
+        {
+            try
+            {
+                _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+                _manager.CurrentSessionChanged += async (s, e) => await HookSessionAsync();
+                await HookSessionAsync();
+            }
+            catch
+            {
+                Changed?.Invoke(null);
+            }
+        }
+
+        private async Task HookSessionAsync()
+        {
+            try
+            {
+                if (_session != null)
+                {
+                    _session.MediaPropertiesChanged -= OnSessionChanged;
+                    _session.PlaybackInfoChanged -= OnSessionChanged;
+                    _session.TimelinePropertiesChanged -= OnSessionChanged;
+                }
+                _session = _manager?.GetCurrentSession();
+                if (_session != null)
+                {
+                    _session.MediaPropertiesChanged += OnSessionChanged;
+                    _session.PlaybackInfoChanged += OnSessionChanged;
+                    _session.TimelinePropertiesChanged += OnSessionChanged;
+                }
+                await RefreshAsync();
+            }
+            catch { }
+        }
+
+        private async void OnSessionChanged(
+            GlobalSystemMediaTransportControlsSession sender, object args)
+        {
+            await RefreshAsync();
+        }
+
+        public async Task RefreshAsync()
+        {
+            try
+            {
+                if (_session == null)
+                {
+                    Changed?.Invoke(null);
+                    return;
+                }
+                var props = await _session.TryGetMediaPropertiesAsync();
+                if (props == null || string.IsNullOrEmpty(props.Title))
+                {
+                    Changed?.Invoke(null);
+                    return;
+                }
+                var info = new NowPlaying
+                {
+                    Title = props.Title ?? "",
+                    Artist = props.Artist ?? "",
+                };
+                var playback = _session.GetPlaybackInfo();
+                info.IsPlaying = playback != null
+                    && playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+                var timeline = _session.GetTimelineProperties();
+                if (timeline != null)
+                {
+                    info.PositionSeconds = timeline.Position.TotalSeconds;
+                    info.DurationSeconds = timeline.EndTime.TotalSeconds;
+                }
+                if (props.Thumbnail != null)
+                {
+                    using (var stream = await props.Thumbnail.OpenReadAsync())
+                    {
+                        if (stream != null && stream.Size > 0 && stream.Size < 4000000)
+                        {
+                            var reader = new DataReader(stream.GetInputStreamAt(0));
+                            await reader.LoadAsync((uint)stream.Size);
+                            info.Thumbnail = new byte[stream.Size];
+                            reader.ReadBytes(info.Thumbnail);
+                        }
+                    }
+                }
+                Changed?.Invoke(info);
+            }
+            catch
+            {
+                Changed?.Invoke(null);
+            }
+        }
+
+        public async Task PlayPauseAsync()
+        {
+            try { if (_session != null) await _session.TryTogglePlayPauseAsync(); } catch { }
+        }
+
+        public async Task NextAsync()
+        {
+            try { if (_session != null) await _session.TrySkipNextAsync(); } catch { }
+        }
+
+        public async Task PreviousAsync()
+        {
+            try { if (_session != null) await _session.TrySkipPreviousAsync(); } catch { }
+        }
+    }
+}

@@ -1,0 +1,1859 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Runtime.InteropServices;
+using System.Windows.Threading;
+using Playdeck.Models;
+using Playdeck.Services;
+
+namespace Playdeck
+{
+    public partial class MainWindow : Window
+    {
+        private readonly LibraryData _data;
+        private readonly RobloxService _roblox = new RobloxService();
+        private readonly MediaService _media = new MediaService();
+        private PlaytimeTracker _tracker;
+        private GameEntry _selected;
+        private bool _bgFlip;
+        private bool _introDone;
+        private bool _searchOpen;
+        private CancellationTokenSource _scanCts;
+        private DateTime _lastWheel = DateTime.MinValue;
+        private readonly DispatcherTimer _toastTimer = new DispatcherTimer();
+        private readonly DispatcherTimer _friendsTimer = new DispatcherTimer();
+
+        public MainWindow()
+        {
+            InitializeComponent();
+            _data = Store.Load();
+            _toastTimer.Interval = TimeSpan.FromSeconds(3.5);
+            _toastTimer.Tick += (s, e) => { Toast.Visibility = Visibility.Collapsed; _toastTimer.Stop(); };
+            _friendsTimer.Interval = TimeSpan.FromMinutes(2);
+            _friendsTimer.Tick += async (s, e) => await RefreshFriendsAsync();
+            Loaded += async (s, e) => await InitAsync();
+        }
+
+        private List<GameEntry> OrderedGames()
+        {
+            return _data.Games
+                .OrderByDescending(g => g.LastPlayedUtc)
+                .ThenByDescending(g => g.Favorite)
+                .ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        private async Task InitAsync()
+        {
+            UpdateClock();
+            var clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            clock.Tick += (s, e) => UpdateClock();
+            clock.Start();
+
+            _media.Changed += info => Dispatcher.Invoke(() => UpdateMusic(info));
+            _ = _media.StartAsync();
+            var mediaTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            mediaTick.Tick += async (s2, e2) =>
+            {
+                if (MusicPanel.Visibility == Visibility.Visible)
+                    await _media.RefreshAsync();
+            };
+            mediaTick.Start();
+            StartGamepadPolling();
+
+            _tracker = new PlaytimeTracker(() => _data.Games, () =>
+            {
+                Store.Save(_data);
+                if (_selected != null) UpdateMeta(_selected);
+            });
+            _tracker.Start();
+
+            var ordered = OrderedGames();
+            if (ordered.Count > 0) _selected = ordered[0];
+            RenderAll();
+            PlayIntro();
+
+            await RestoreLoginAsync();
+            await FetchMissingArtAsync();
+            RenderAll();
+
+            if (!_data.Settings.FirstRunDone)
+            {
+                _data.Settings.FirstRunDone = true;
+                Store.Save(_data);
+                if (!_roblox.IsLoggedIn && Store.WatchbloxInstalled())
+                    await OfferWatchbloxLoginAsync();
+                if (_data.Games.Count == 0)
+                {
+                    bool scan = await PromptAsync("Find your games",
+                        "Playdeck can scan this PC for games you already have installed. " +
+                        "It only adds games it recognizes. Want to scan now?",
+                        "Scan for games", "Not now");
+                    if (scan) await RunScanAsync(false);
+                }
+            }
+            else if (_data.Settings.UseWatchbloxLogin && !_roblox.IsLoggedIn)
+            {
+                await TryWatchbloxLoginAsync(prompt: false);
+            }
+
+            if (_roblox.IsLoggedIn)
+            {
+                _friendsTimer.Start();
+                await RefreshFriendsAsync();
+            }
+            UpdateMenuStatus();
+            _ = CheckForUpdateAsync(manual: false);
+        }
+
+        private async Task CheckForUpdateAsync(bool manual)
+        {
+            var update = await Updater.CheckAsync();
+            if (update == null)
+            {
+                if (manual) ShowToast("Playdeck is up to date (v" + Updater.CurrentVersion + ").");
+                return;
+            }
+            string body = "Playdeck v" + update.Version + " is out. You have v"
+                + Updater.CurrentVersion + ".";
+            if (!string.IsNullOrWhiteSpace(update.Notes))
+                body += "\n\n" + update.Notes;
+            bool yes = await PromptAsync("Update available", body,
+                "Update now", "Later");
+            if (!yes) return;
+            ShowToast("Downloading update...");
+            if (await Updater.DownloadAndRunAsync(update))
+                Close();
+            else
+                ShowToast("The update download failed. Try again later.");
+        }
+
+        private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            await CheckForUpdateAsync(manual: true);
+        }
+
+        private void UpdateClock()
+        {
+            ClockText.Text = DateTime.Now.ToString("h:mm tt");
+        }
+
+
+        private void PlayIntro()
+        {
+            var pieces = new (FrameworkElement El, double Dx, double Dy, double Rot, double Delay)[]
+            {
+                (IntroBody, -260, -170, -24, 0),
+                (IntroGripL, -200, 190, 40, 0.08),
+                (IntroGripR, 200, 190, -40, 0.08),
+                (IntroDpadV, -150, 120, 90, 0.22),
+                (IntroDpadH, -150, 120, 90, 0.22),
+                (IntroBtn1, 170, -150, 0, 0.30),
+                (IntroBtn2, 170, -150, 0, 0.38),
+                (IntroBtn3, 170, -150, 0, 0.46),
+                (IntroBtn4, 170, -150, 0, 0.54),
+                (IntroStick1, 0, 220, 0, 0.40),
+                (IntroStick2, 0, 220, 0, 0.48),
+            };
+            foreach (var (el, dx, dy, rot, delay) in pieces)
+            {
+                var group = new TransformGroup();
+                var rotate = new RotateTransform(rot);
+                var move = new TranslateTransform(dx, dy);
+                group.Children.Add(rotate);
+                group.Children.Add(move);
+                el.RenderTransform = group;
+                el.RenderTransformOrigin = new Point(0.5, 0.5);
+                el.Opacity = 0;
+                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                var begin = TimeSpan.FromSeconds(delay);
+                var dur = TimeSpan.FromSeconds(0.85);
+                el.BeginAnimation(OpacityProperty,
+                    new DoubleAnimation(0, 1, dur) { BeginTime = begin, EasingFunction = ease });
+                move.BeginAnimation(TranslateTransform.XProperty,
+                    new DoubleAnimation(dx, 0, dur) { BeginTime = begin, EasingFunction = ease });
+                move.BeginAnimation(TranslateTransform.YProperty,
+                    new DoubleAnimation(dy, 0, dur) { BeginTime = begin, EasingFunction = ease });
+                rotate.BeginAnimation(RotateTransform.AngleProperty,
+                    new DoubleAnimation(rot, 0, dur) { BeginTime = begin, EasingFunction = ease });
+            }
+
+            var padScale = new ScaleTransform(1, 1);
+            IntroCanvas.RenderTransform = padScale;
+            IntroCanvas.RenderTransformOrigin = new Point(0.5, 0.45);
+            var shrink = new DoubleAnimation(1, 0.55, TimeSpan.FromSeconds(0.55))
+            {
+                BeginTime = TimeSpan.FromSeconds(1.75),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            };
+            padScale.BeginAnimation(ScaleTransform.ScaleXProperty, shrink);
+            padScale.BeginAnimation(ScaleTransform.ScaleYProperty, shrink);
+            IntroCanvas.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(1, 0, TimeSpan.FromSeconds(0.55))
+                { BeginTime = TimeSpan.FromSeconds(1.75) });
+            IntroWordmark.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.6))
+                { BeginTime = TimeSpan.FromSeconds(2.0) });
+
+            var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromSeconds(0.6))
+            {
+                BeginTime = TimeSpan.FromSeconds(2.7),
+            };
+            fadeOut.Completed += (s, e) => EndIntro();
+            IntroOverlay.BeginAnimation(OpacityProperty, fadeOut);
+        }
+
+        private void EndIntro()
+        {
+            if (_introDone) return;
+            _introDone = true;
+            IntroOverlay.Visibility = Visibility.Collapsed;
+        }
+
+
+        private void RenderAll()
+        {
+            bool empty = _data.Games.Count == 0;
+            EmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+            HeroRow.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            MetaPanel.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            RailPanel.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            if (empty) ExpandedPanel.Visibility = Visibility.Collapsed;
+
+            if (!empty)
+            {
+                if (_selected == null || !_data.Games.Contains(_selected))
+                    _selected = OrderedGames()[0];
+                SelectGame(_selected, rebuildStrip: true);
+            }
+            RenderRail();
+            RenderExpanded();
+            UpdateMenuStatus();
+        }
+
+        private void SelectGame(GameEntry game, bool rebuildStrip = true)
+        {
+            if (game == null) return;
+            _selected = game;
+            _bgFlip = !_bgFlip;
+            Crossfade(BgA, BgB, ArtCache.For(game, "hero"));
+            Crossfade(HeroImageA, HeroImageB, ArtCache.For(game, "wide"));
+            var heroArt = ArtCache.For(game, "wide");
+            HeroFallback.Visibility = heroArt == null ? Visibility.Visible : Visibility.Collapsed;
+            HeroFallback.Text = game.Name;
+            UpdateMeta(game);
+            if (rebuildStrip) RenderCapsules();
+        }
+
+        private void Crossfade(Image a, Image b, BitmapImage source)
+        {
+            var show = _bgFlip ? a : b;
+            var hide = _bgFlip ? b : a;
+            show.Source = source;
+            show.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(show.Opacity, 1, TimeSpan.FromSeconds(0.5)));
+            hide.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(hide.Opacity, 0, TimeSpan.FromSeconds(0.5)));
+        }
+
+        private void UpdateMeta(GameEntry game)
+        {
+            HeroName.Text = game.Name;
+            double minutes = game.LastTwoWeeksMinutes();
+            string span = minutes < 1 ? "NOT PLAYED YET"
+                : minutes < 60 ? "LAST TWO WEEKS: " + Math.Round(minutes) + " MIN"
+                : "LAST TWO WEEKS: " + (minutes / 60).ToString("0.0") + " HRS";
+            HeroSub.Text = span;
+        }
+
+        private void RenderCapsules()
+        {
+            CapsuleStrip.Children.Clear();
+            var ordered = OrderedGames();
+            int start = ordered.IndexOf(_selected);
+            for (int i = 1; i < ordered.Count && i <= 7; i++)
+            {
+                var game = ordered[(start + i) % ordered.Count];
+                CapsuleStrip.Children.Add(MakeCapsule(game));
+            }
+        }
+
+        private Border MakeCapsule(GameEntry game)
+        {
+            var border = new Border
+            {
+                Width = 240,
+                Height = 432,
+                Margin = new Thickness(0, 0, 16, 0),
+                Background = new SolidColorBrush(Color.FromRgb(0x17, 0x1D, 0x25)),
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(3),
+                Cursor = Cursors.Hand,
+                Tag = game,
+            };
+            var grid = new Grid();
+            var art = ArtCache.For(game, "portrait");
+            if (art != null)
+                grid.Children.Add(new Image { Source = art, Stretch = Stretch.UniformToFill });
+            else
+                grid.Children.Add(new TextBlock
+                {
+                    Text = game.Name,
+                    FontSize = 26,
+                    FontWeight = FontWeights.Bold,
+                    TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(18),
+                });
+            border.Child = grid;
+            border.MouseEnter += (s, e) =>
+            {
+                border.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
+                if (_selected != game) SelectGame(game);
+            };
+            border.MouseLeave += (s, e) => border.BorderBrush = Brushes.Transparent;
+            border.MouseLeftButtonUp += (s, e) => LaunchGame(game);
+            border.ContextMenu = GameMenu(game);
+            return border;
+        }
+
+        private List<GameEntry> RowGames(RowDef row)
+        {
+            if (row.AutoKind == "favorites")
+                return OrderedGames().Where(g => g.Favorite).ToList();
+            if (row.AutoKind == "roblox")
+                return OrderedGames().Where(g => g.Kind == "roblox").ToList();
+            if (row.AutoKind == "steam")
+                return OrderedGames().Where(g => g.SteamAppId > 0).ToList();
+            return row.GameIds
+                .Select(id => _data.Games.FirstOrDefault(g => g.Id == id))
+                .Where(g => g != null)
+                .ToList();
+        }
+
+        private void RenderRail()
+        {
+            RailPanel.Children.Clear();
+            foreach (var row in _data.Rows)
+            {
+                bool active = _data.Settings.ExpandedRow == row.Name;
+                var panel = new StackPanel
+                {
+                    Margin = new Thickness(0, 0, 0, 26),
+                    Cursor = Cursors.Hand,
+                    Tag = row,
+                };
+                var inner = new StackPanel { Margin = new Thickness(20, 0, 0, 0) };
+                inner.Children.Add(new TextBlock
+                {
+                    Text = row.Name,
+                    FontSize = 25,
+                    FontWeight = active ? FontWeights.Bold : FontWeights.Normal,
+                    Foreground = active ? Brushes.White
+                        : new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                });
+                var thumbs = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Margin = new Thickness(0, 8, 0, 0),
+                };
+                foreach (var game in RowGames(row).Take(3))
+                {
+                    var thumb = new Border
+                    {
+                        Width = 56,
+                        Height = 32,
+                        Margin = new Thickness(0, 0, 6, 0),
+                        Background = new SolidColorBrush(Color.FromRgb(0x17, 0x1D, 0x25)),
+                    };
+                    var art = ArtCache.For(game, "wide");
+                    if (art != null)
+                        thumb.Child = new Image { Source = art, Stretch = Stretch.UniformToFill };
+                    thumbs.Children.Add(thumb);
+                }
+                inner.Children.Add(thumbs);
+
+                var outer = new Grid();
+                if (active)
+                {
+                    outer.Children.Add(new Border
+                    {
+                        Width = 4,
+                        Background = new SolidColorBrush(Color.FromRgb(0xA4, 0xD0, 0x07)),
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Stretch,
+                    });
+                }
+                outer.Children.Add(inner);
+                panel.Children.Add(outer);
+                panel.MouseLeftButtonUp += (s, e) =>
+                {
+                    _data.Settings.ExpandedRow =
+                        _data.Settings.ExpandedRow == row.Name ? "" : row.Name;
+                    Store.Save(_data);
+                    RenderRail();
+                    RenderExpanded();
+                };
+                RailPanel.Children.Add(panel);
+            }
+        }
+
+        private void RenderExpanded()
+        {
+            var row = _data.Rows.FirstOrDefault(r => r.Name == _data.Settings.ExpandedRow);
+            if (row == null || _data.Games.Count == 0)
+            {
+                ExpandedPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            var games = RowGames(row);
+            ExpandedLabel.Text = row.Name;
+            ExpandedCards.Children.Clear();
+            if (games.Count == 0)
+            {
+                ExpandedCards.Children.Add(new TextBlock
+                {
+                    Text = row.AutoKind == "favorites"
+                        ? "No favorites yet. Right click a game and pick Favorite."
+                        : "Nothing in this row yet. Right click a game to add it.",
+                    FontSize = 17,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                    Margin = new Thickness(0, 10, 0, 0),
+                });
+            }
+            foreach (var game in games)
+                ExpandedCards.Children.Add(MakeCard(game));
+            ExpandedPanel.Visibility = Visibility.Visible;
+        }
+
+        private StackPanel MakeCard(GameEntry game)
+        {
+            var panel = new StackPanel
+            {
+                Width = 340,
+                Margin = new Thickness(0, 0, 16, 0),
+                Cursor = Cursors.Hand,
+                Tag = game,
+            };
+            var thumb = new Border
+            {
+                Height = 191,
+                Background = new SolidColorBrush(Color.FromRgb(0x17, 0x1D, 0x25)),
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(3),
+            };
+            var art = ArtCache.For(game, "wide");
+            if (art != null)
+                thumb.Child = new Image { Source = art, Stretch = Stretch.UniformToFill };
+            else
+                thumb.Child = new TextBlock
+                {
+                    Text = game.Name,
+                    FontSize = 24,
+                    FontWeight = FontWeights.Bold,
+                    TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(16),
+                };
+            panel.Children.Add(thumb);
+            panel.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x23, 0x2B, 0x35)),
+                Padding = new Thickness(16, 12, 16, 12),
+                Child = new TextBlock
+                {
+                    Text = game.Name,
+                    FontSize = 21,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                },
+            });
+            panel.MouseEnter += (s, e) =>
+            {
+                thumb.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
+                if (_selected != game) SelectGame(game);
+            };
+            panel.MouseLeave += (s, e) => thumb.BorderBrush = Brushes.Transparent;
+            panel.MouseLeftButtonUp += (s, e) => LaunchGame(game);
+            panel.ContextMenu = GameMenu(game);
+            return panel;
+        }
+
+        private ContextMenu GameMenu(GameEntry game)
+        {
+            var menu = new ContextMenu();
+            var play = new MenuItem { Header = "Play" };
+            play.Click += (s, e) => LaunchGame(game);
+            menu.Items.Add(play);
+
+            var fav = new MenuItem { Header = game.Favorite ? "Remove from Favorites" : "Favorite" };
+            fav.Click += (s, e) =>
+            {
+                game.Favorite = !game.Favorite;
+                Store.Save(_data);
+                RenderRail();
+                RenderExpanded();
+            };
+            menu.Items.Add(fav);
+
+            var addTo = new MenuItem { Header = "Add to row" };
+            foreach (var row in _data.Rows.Where(r => string.IsNullOrEmpty(r.AutoKind)))
+            {
+                var item = new MenuItem { Header = row.Name };
+                var captured = row;
+                item.Click += (s, e) =>
+                {
+                    if (!captured.GameIds.Contains(game.Id)) captured.GameIds.Add(game.Id);
+                    Store.Save(_data);
+                    RenderRail();
+                    RenderExpanded();
+                    ShowToast("Added to " + captured.Name);
+                };
+                addTo.Items.Add(item);
+            }
+            if (addTo.Items.Count > 0) menu.Items.Add(addTo);
+
+            var edit = new MenuItem { Header = "Edit" };
+            edit.Click += (s, e) => ShowEditGame(game);
+            menu.Items.Add(edit);
+
+            var remove = new MenuItem { Header = "Remove from Playdeck" };
+            remove.Click += async (s, e) =>
+            {
+                bool yes = await PromptAsync("Remove " + game.Name + "?",
+                    "This only removes it from Playdeck. The game stays installed.",
+                    "Remove", "Keep it");
+                if (!yes) return;
+                _data.Games.Remove(game);
+                foreach (var row in _data.Rows) row.GameIds.Remove(game.Id);
+                if (_selected == game) _selected = null;
+                Store.Save(_data);
+                RenderAll();
+            };
+            menu.Items.Add(remove);
+            return menu;
+        }
+
+
+        private void Hero_Click(object sender, MouseButtonEventArgs e)
+        {
+            if (_selected != null) LaunchGame(_selected);
+        }
+
+        private void LaunchGame(GameEntry game)
+        {
+            try
+            {
+                if (game.Kind == "roblox" && game.RobloxPlaceId > 0)
+                {
+                    Process.Start(new ProcessStartInfo(
+                        "roblox://experiences/start?placeId=" + game.RobloxPlaceId)
+                    { UseShellExecute = true });
+                }
+                else if (game.SteamAppId > 0 && game.Kind == "steam")
+                {
+                    Process.Start(new ProcessStartInfo(
+                        "steam://rungameid/" + game.SteamAppId) { UseShellExecute = true });
+                }
+                else if (!string.IsNullOrEmpty(game.ExePath) && File.Exists(game.ExePath))
+                {
+                    Process.Start(new ProcessStartInfo(game.ExePath, game.LaunchArgs ?? "")
+                    {
+                        UseShellExecute = true,
+                        WorkingDirectory = Path.GetDirectoryName(game.ExePath),
+                    });
+                }
+                else
+                {
+                    ShowToast("Could not find " + game.Name + " on this PC.");
+                    return;
+                }
+                game.LastPlayedUtc = DateTime.UtcNow;
+                Store.Save(_data);
+                ShowToast("Starting " + game.Name);
+            }
+            catch (Exception ex)
+            {
+                ShowToast("Could not start " + game.Name + ". " + ex.Message);
+            }
+        }
+
+        private void LaunchRobloxPlace(long placeId, string gameInstanceId)
+        {
+            try
+            {
+                string url = "roblox://experiences/start?placeId=" + placeId;
+                if (!string.IsNullOrEmpty(gameInstanceId))
+                    url += "&gameInstanceId=" + gameInstanceId;
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                ShowToast("Joining game");
+            }
+            catch (Exception ex)
+            {
+                ShowToast("Could not join. " + ex.Message);
+            }
+        }
+
+
+        private void MoveSelection(int dir)
+        {
+            var ordered = OrderedGames();
+            if (ordered.Count == 0) return;
+            int i = ordered.IndexOf(_selected);
+            i = (i + dir + ordered.Count) % ordered.Count;
+            SelectGame(ordered[i]);
+        }
+
+        private void Window_MouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            if (!_introDone) { EndIntro(); return; }
+            if (DialogOverlay.Visibility == Visibility.Visible) return;
+            if ((DateTime.UtcNow - _lastWheel).TotalMilliseconds < 280) return;
+            _lastWheel = DateTime.UtcNow;
+            MoveSelection(e.Delta < 0 ? 1 : -1);
+        }
+
+        private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (!_introDone)
+            {
+                EndIntro();
+                e.Handled = true;
+                return;
+            }
+            if (DialogOverlay.Visibility == Visibility.Visible) return;
+            if (SearchBox.IsKeyboardFocused) return;
+            // Type anywhere to search.
+            string text = e.Key.ToString();
+            if (e.Key >= Key.A && e.Key <= Key.Z || e.Key >= Key.D0 && e.Key <= Key.D9
+                || e.Key == Key.Space)
+            {
+                if (!_searchOpen) ToggleSearch(true);
+                SearchBox.Focus();
+                string ch = e.Key == Key.Space ? " "
+                    : text.Length == 1 ? text.ToLowerInvariant()
+                    : text.Substring(1);
+                SearchBox.Text += ch;
+                SearchBox.CaretIndex = SearchBox.Text.Length;
+                e.Handled = true;
+            }
+        }
+
+        private void Window_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (DialogOverlay.Visibility == Visibility.Visible)
+            {
+                if (e.Key == Key.Escape) CloseDialog(false);
+                return;
+            }
+            switch (e.Key)
+            {
+                case Key.Left:
+                    MoveSelection(-1);
+                    break;
+                case Key.Right:
+                    MoveSelection(1);
+                    break;
+                case Key.Enter:
+                    if (!SearchBox.IsKeyboardFocused && _selected != null)
+                        LaunchGame(_selected);
+                    break;
+                case Key.F1:
+                    TogglePanel(MenuPanel);
+                    break;
+                case Key.F11:
+                    ToggleWindowed();
+                    break;
+                case Key.Escape:
+                    if (MenuPanel.Visibility == Visibility.Visible
+                        || FriendsPanel.Visibility == Visibility.Visible)
+                    {
+                        MenuPanel.Visibility = Visibility.Collapsed;
+                        FriendsPanel.Visibility = Visibility.Collapsed;
+                    }
+                    else if (_searchOpen)
+                    {
+                        ToggleSearch(false);
+                    }
+                    else
+                    {
+                        Close();
+                    }
+                    break;
+            }
+        }
+
+        private bool _windowed;
+        private void ToggleWindowed()
+        {
+            _windowed = !_windowed;
+            if (_windowed)
+            {
+                WindowState = WindowState.Normal;
+                WindowStyle = WindowStyle.SingleBorderWindow;
+                ResizeMode = ResizeMode.CanResize;
+                Width = 1280;
+                Height = 720;
+            }
+            else
+            {
+                WindowStyle = WindowStyle.None;
+                ResizeMode = ResizeMode.NoResize;
+                WindowState = WindowState.Maximized;
+            }
+        }
+
+        private void TogglePanel(Border panel)
+        {
+            bool show = panel.Visibility != Visibility.Visible;
+            MenuPanel.Visibility = Visibility.Collapsed;
+            FriendsPanel.Visibility = Visibility.Collapsed;
+            panel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (show && panel == FriendsPanel) _ = RefreshFriendsAsync();
+        }
+
+        private void MenuButton_Click(object sender, RoutedEventArgs e) => TogglePanel(MenuPanel);
+        private void FriendsButton_Click(object sender, RoutedEventArgs e) => TogglePanel(FriendsPanel);
+        private void Exit_Click(object sender, RoutedEventArgs e) => Close();
+
+        private void SearchButton_Click(object sender, RoutedEventArgs e)
+        {
+            ToggleSearch(!_searchOpen);
+            if (_searchOpen) SearchBox.Focus();
+        }
+
+        private void ToggleSearch(bool open)
+        {
+            _searchOpen = open;
+            var anim = new DoubleAnimation(open ? 320 : 0, TimeSpan.FromSeconds(0.3))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            SearchBox.BeginAnimation(WidthProperty, anim);
+            SearchBox.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(open ? 1 : 0, TimeSpan.FromSeconds(0.3)));
+            if (!open) SearchBox.Text = "";
+        }
+
+        private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            string q = SearchBox.Text.Trim();
+            if (string.IsNullOrEmpty(q)) return;
+            var hit = OrderedGames().FirstOrDefault(g =>
+                g.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (hit != null && hit != _selected) SelectGame(hit);
+        }
+
+        private void SearchBox_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter && _selected != null)
+            {
+                LaunchGame(_selected);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Escape)
+            {
+                ToggleSearch(false);
+                Focus();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Down || e.Key == Key.Right)
+            {
+                MoveSelection(1);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Up || e.Key == Key.Left)
+            {
+                MoveSelection(-1);
+                e.Handled = true;
+            }
+        }
+
+        private void ShowToast(string text)
+        {
+            ToastText.Text = text;
+            Toast.Visibility = Visibility.Visible;
+            _toastTimer.Stop();
+            _toastTimer.Start();
+        }
+
+
+        private TaskCompletionSource<bool> _dialogResult;
+
+        private void ShowDialog(Action<StackPanel> build)
+        {
+            DialogContent.Children.Clear();
+            build(DialogContent);
+            DialogOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void CloseDialog(bool result)
+        {
+            DialogOverlay.Visibility = Visibility.Collapsed;
+            _dialogResult?.TrySetResult(result);
+            _dialogResult = null;
+        }
+
+        private TextBlock DialogTitle(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 28,
+                FontWeight = FontWeights.Bold,
+                Margin = new Thickness(0, 0, 0, 14),
+            };
+        }
+
+        private TextBlock DialogBody(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 16,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 20),
+            };
+        }
+
+        private TextBlock FieldLabel(string text)
+        {
+            return new TextBlock
+            {
+                Text = text,
+                FontSize = 14,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                Margin = new Thickness(0, 12, 0, 6),
+            };
+        }
+
+        private StackPanel DialogButtons(params (string Text, bool Accent, Action Click)[] buttons)
+        {
+            var row = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 24, 0, 0),
+            };
+            foreach (var (text, accent, click) in buttons)
+            {
+                var button = new Button
+                {
+                    Content = text,
+                    Margin = new Thickness(10, 0, 0, 0),
+                    Padding = new Thickness(20, 10, 20, 10),
+                };
+                if (accent) button.Style = (Style)FindResource("AccentButton");
+                var captured = click;
+                button.Click += (s, e) => captured();
+                row.Children.Add(button);
+            }
+            return row;
+        }
+
+        private Task<bool> PromptAsync(string title, string body, string yes, string no)
+        {
+            _dialogResult = new TaskCompletionSource<bool>();
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle(title));
+                panel.Children.Add(DialogBody(body));
+                panel.Children.Add(DialogButtons(
+                    (no, false, () => CloseDialog(false)),
+                    (yes, true, () => CloseDialog(true))));
+            });
+            return _dialogResult.Task;
+        }
+
+        private void ShowMessage(string title, string body)
+        {
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle(title));
+                panel.Children.Add(DialogBody(body));
+                panel.Children.Add(DialogButtons(("OK", true, () => CloseDialog(true))));
+            });
+        }
+
+
+        private async void Scan_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            await RunScanAsync(false);
+        }
+
+        private async void ScanAll_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            bool yes = await PromptAsync("Scan all drives?",
+                "This checks every drive for known games. It can take a few minutes. " +
+                "You can cancel it any time.",
+                "Scan all drives", "Cancel");
+            if (yes) await RunScanAsync(true);
+        }
+
+        private async Task RunScanAsync(bool allDrives)
+        {
+            _scanCts = new CancellationTokenSource();
+            var status = new TextBlock
+            {
+                FontSize = 16,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                TextWrapping = TextWrapping.Wrap,
+            };
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Scanning for games"));
+                panel.Children.Add(status);
+                panel.Children.Add(DialogButtons(
+                    ("Cancel", false, () => _scanCts.Cancel())));
+            });
+            try
+            {
+                var progress = new Progress<string>(s =>
+                    Dispatcher.Invoke(() => status.Text = s));
+                List<FoundGame> found = allDrives
+                    ? await Scanner.ScanAllAsync(_scanCts.Token, s => ((IProgress<string>)progress).Report(s))
+                    : await Scanner.ScanCommonAsync(_scanCts.Token, s => ((IProgress<string>)progress).Report(s));
+                int added = 0;
+                foreach (var f in found)
+                {
+                    if (AddFoundGame(f)) added++;
+                }
+                Store.Save(_data);
+                CloseDialog(true);
+                RenderAll();
+                ShowToast(added > 0
+                    ? "Added " + added + (added == 1 ? " game." : " games.")
+                    : "No new games found.");
+                await FetchMissingArtAsync();
+                RenderAll();
+            }
+            catch (OperationCanceledException)
+            {
+                CloseDialog(false);
+                ShowToast("Scan cancelled.");
+            }
+            catch (Exception ex)
+            {
+                CloseDialog(false);
+                ShowMessage("Scan failed", ex.Message);
+            }
+        }
+
+        private bool AddFoundGame(FoundGame found)
+        {
+            string catalogKey = found.Catalog?.Key ?? "";
+            bool exists = _data.Games.Any(g =>
+                (!string.IsNullOrEmpty(catalogKey) && g.CatalogKey == catalogKey)
+                || (found.SteamAppId > 0 && g.SteamAppId == found.SteamAppId)
+                || (!string.IsNullOrEmpty(found.ExePath)
+                    && string.Equals(g.ExePath, found.ExePath, StringComparison.OrdinalIgnoreCase)));
+            if (exists)
+            {
+                var match = _data.Games.FirstOrDefault(g =>
+                    (!string.IsNullOrEmpty(catalogKey) && g.CatalogKey == catalogKey)
+                    || (found.SteamAppId > 0 && g.SteamAppId == found.SteamAppId)
+                    || (!string.IsNullOrEmpty(found.ExePath)
+                        && string.Equals(g.ExePath, found.ExePath, StringComparison.OrdinalIgnoreCase)));
+                if (match != null && string.IsNullOrEmpty(match.ExePath))
+                    match.ExePath = found.ExePath;
+                return false;
+            }
+            var game = new GameEntry
+            {
+                Name = found.Catalog?.Name ?? found.SteamName,
+                Kind = found.SteamAppId > 0 ? "steam" : "exe",
+                ExePath = found.ExePath ?? "",
+                SteamAppId = found.SteamAppId,
+                CatalogKey = catalogKey,
+            };
+            if (!string.IsNullOrEmpty(game.ExePath))
+                game.ArtCustom = ArtCache.ExtractExeIcon(game.ExePath, game.Id);
+            _data.Games.Add(game);
+            return true;
+        }
+
+        private async Task FetchMissingArtAsync()
+        {
+            foreach (var game in _data.Games.ToList())
+            {
+                try
+                {
+                    if (game.SteamAppId > 0
+                        && (string.IsNullOrEmpty(game.ArtPortrait)
+                            || string.IsNullOrEmpty(game.ArtWide)
+                            || string.IsNullOrEmpty(game.ArtHero)))
+                    {
+                        await ArtCache.FetchSteamArtAsync(game);
+                    }
+                    var catalog = Catalog.ByKey(game.CatalogKey);
+                    if (catalog != null && !string.IsNullOrEmpty(catalog.ArtWideUrl)
+                        && string.IsNullOrEmpty(game.ArtWide))
+                    {
+                        game.ArtWide = await ArtCache.DownloadAsync(
+                            catalog.ArtWideUrl, game.Id + "_wide.jpg");
+                        if (string.IsNullOrEmpty(game.ArtHero)) game.ArtHero = game.ArtWide;
+                        if (string.IsNullOrEmpty(game.ArtPortrait)) game.ArtPortrait = game.ArtWide;
+                    }
+                    if (game.Kind == "roblox" && game.RobloxUniverseId > 0
+                        && string.IsNullOrEmpty(game.ArtWide))
+                    {
+                        var infos = await _roblox.GetGamesAsync(new[] { game.RobloxUniverseId });
+                        if (infos.Count > 0) await SaveRobloxArtAsync(game, infos[0]);
+                    }
+                }
+                catch { }
+            }
+            Store.Save(_data);
+        }
+
+        private async Task SaveRobloxArtAsync(GameEntry game, RobloxGameInfo info)
+        {
+            string wide = await ArtCache.DownloadAsync(info.ThumbUrl, game.Id + "_wide.png");
+            string icon = await ArtCache.DownloadAsync(info.IconUrl, game.Id + "_icon.png");
+            if (!string.IsNullOrEmpty(wide)) game.ArtWide = wide;
+            if (!string.IsNullOrEmpty(icon)) game.ArtPortrait = icon;
+            if (string.IsNullOrEmpty(game.ArtPortrait)) game.ArtPortrait = game.ArtWide;
+            if (string.IsNullOrEmpty(game.ArtHero)) game.ArtHero = game.ArtWide;
+        }
+
+        private void AddApp_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            var nameBox = new TextBox();
+            var pathBox = new TextBox();
+            var argsBox = new TextBox();
+            var imageBox = new TextBox();
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Add a game"));
+                panel.Children.Add(FieldLabel("Game file (.exe)"));
+                var pathRow = new Grid();
+                pathRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                pathRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                pathRow.Children.Add(pathBox);
+                var browse = new Button { Content = "Browse", Margin = new Thickness(10, 0, 0, 0) };
+                Grid.SetColumn(browse, 1);
+                browse.Click += (s, ev) =>
+                {
+                    var dlg = new Microsoft.Win32.OpenFileDialog
+                    {
+                        Filter = "Programs (*.exe)|*.exe|All files (*.*)|*.*",
+                        Title = "Pick the game file",
+                    };
+                    if (dlg.ShowDialog() == true)
+                    {
+                        pathBox.Text = dlg.FileName;
+                        if (string.IsNullOrWhiteSpace(nameBox.Text))
+                            nameBox.Text = Path.GetFileNameWithoutExtension(dlg.FileName);
+                    }
+                };
+                pathRow.Children.Add(browse);
+                panel.Children.Add(pathRow);
+                panel.Children.Add(FieldLabel("Name"));
+                panel.Children.Add(nameBox);
+                panel.Children.Add(FieldLabel("Launch arguments (optional)"));
+                panel.Children.Add(argsBox);
+                panel.Children.Add(FieldLabel("Your own thumbnail image (optional)"));
+                var imageRow = new Grid();
+                imageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                imageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                imageRow.Children.Add(imageBox);
+                var browseImage = new Button { Content = "Browse", Margin = new Thickness(10, 0, 0, 0) };
+                Grid.SetColumn(browseImage, 1);
+                browseImage.Click += (s, ev) =>
+                {
+                    var dlg = new Microsoft.Win32.OpenFileDialog
+                    {
+                        Filter = "Images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg",
+                        Title = "Pick a thumbnail",
+                    };
+                    if (dlg.ShowDialog() == true) imageBox.Text = dlg.FileName;
+                };
+                imageRow.Children.Add(browseImage);
+                panel.Children.Add(imageRow);
+                panel.Children.Add(DialogButtons(
+                    ("Cancel", false, () => CloseDialog(false)),
+                    ("Add game", true, () =>
+                    {
+                        string path = pathBox.Text.Trim();
+                        if (!File.Exists(path))
+                        {
+                            ShowToast("Pick a game file first.");
+                            return;
+                        }
+                        var game = new GameEntry
+                        {
+                            Name = string.IsNullOrWhiteSpace(nameBox.Text)
+                                ? Path.GetFileNameWithoutExtension(path)
+                                : nameBox.Text.Trim(),
+                            Kind = "manual",
+                            ExePath = path,
+                            LaunchArgs = argsBox.Text.Trim(),
+                        };
+                        game.ArtCustom = ArtCache.ExtractExeIcon(path, game.Id);
+                        if (File.Exists(imageBox.Text.Trim()))
+                        {
+                            string dest = game.Id + "_custom" + Path.GetExtension(imageBox.Text.Trim());
+                            try
+                            {
+                                Directory.CreateDirectory(Store.ArtDir);
+                                File.Copy(imageBox.Text.Trim(),
+                                    Path.Combine(Store.ArtDir, dest), true);
+                                game.ArtCustom = dest;
+                                game.ArtWide = dest;
+                                game.ArtPortrait = dest;
+                                game.ArtHero = dest;
+                            }
+                            catch { }
+                        }
+                        _data.Games.Add(game);
+                        _selected = game;
+                        Store.Save(_data);
+                        CloseDialog(true);
+                        RenderAll();
+                        ShowToast("Added " + game.Name);
+                    })));
+            });
+        }
+
+        private void AddRoblox_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            var searchBox = new TextBox();
+            var linkBox = new TextBox();
+            var results = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
+            var status = new TextBlock
+            {
+                FontSize = 15,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 10, 0, 0),
+            };
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Add a Roblox game"));
+                panel.Children.Add(FieldLabel("Search by name"));
+                var searchRow = new Grid();
+                searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                searchRow.Children.Add(searchBox);
+                var searchButton = new Button { Content = "Search", Margin = new Thickness(10, 0, 0, 0) };
+                Grid.SetColumn(searchButton, 1);
+                searchRow.Children.Add(searchButton);
+                panel.Children.Add(searchRow);
+                panel.Children.Add(FieldLabel("Or paste a game link"));
+                var linkRow = new Grid();
+                linkRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                linkRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                linkRow.Children.Add(linkBox);
+                var linkButton = new Button { Content = "Add link", Margin = new Thickness(10, 0, 0, 0) };
+                Grid.SetColumn(linkButton, 1);
+                linkRow.Children.Add(linkButton);
+                panel.Children.Add(linkRow);
+                panel.Children.Add(status);
+                panel.Children.Add(results);
+                panel.Children.Add(DialogButtons(("Close", false, () => CloseDialog(false))));
+
+                searchButton.Click += async (s, ev) =>
+                {
+                    string q = searchBox.Text.Trim();
+                    if (string.IsNullOrEmpty(q)) return;
+                    status.Text = "Searching...";
+                    results.Children.Clear();
+                    try
+                    {
+                        var games = await _roblox.SearchGamesAsync(q);
+                        status.Text = games.Count == 0
+                            ? "No games found for that search."
+                            : "Pick a game to add it.";
+                        foreach (var info in games.Take(12))
+                            results.Children.Add(RobloxResultRow(info, status));
+                    }
+                    catch (Exception ex)
+                    {
+                        status.Text = "Search failed. " + ex.Message;
+                    }
+                };
+                searchBox.KeyDown += (s, ev) =>
+                {
+                    if (ev.Key == Key.Enter)
+                    {
+                        searchButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        ev.Handled = true;
+                    }
+                };
+                linkButton.Click += async (s, ev) =>
+                {
+                    long placeId = RobloxService.ParsePlaceId(linkBox.Text);
+                    if (placeId <= 0)
+                    {
+                        status.Text = "That link does not look like a Roblox game link.";
+                        return;
+                    }
+                    status.Text = "Looking up that game...";
+                    try
+                    {
+                        long universeId = await _roblox.UniverseFromPlaceAsync(placeId);
+                        var games = await _roblox.GetGamesAsync(new[] { universeId });
+                        if (games.Count == 0)
+                        {
+                            status.Text = "Could not find that game.";
+                            return;
+                        }
+                        await AddRobloxGameAsync(games[0]);
+                        status.Text = "Added " + games[0].Name + ".";
+                    }
+                    catch (Exception ex)
+                    {
+                        status.Text = "Could not add that game. " + ex.Message;
+                    }
+                };
+            });
+        }
+
+        private Border RobloxResultRow(RobloxGameInfo info, TextBlock status)
+        {
+            var row = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x23, 0x2B, 0x35)),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 0, 0, 8),
+                Cursor = Cursors.Hand,
+            };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(96) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var thumb = new Image { Width = 96, Height = 54, Stretch = Stretch.UniformToFill };
+            if (!string.IsNullOrEmpty(info.ThumbUrl))
+            {
+                try { thumb.Source = new BitmapImage(new Uri(info.ThumbUrl)); } catch { }
+            }
+            grid.Children.Add(thumb);
+            var text = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(new TextBlock
+            {
+                Text = info.Name,
+                FontSize = 17,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            text.Children.Add(new TextBlock
+            {
+                Text = info.Playing.ToString("N0") + " playing",
+                FontSize = 14,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+            });
+            Grid.SetColumn(text, 1);
+            grid.Children.Add(text);
+            row.Child = grid;
+            row.MouseLeftButtonUp += async (s, e) =>
+            {
+                await AddRobloxGameAsync(info);
+                status.Text = "Added " + info.Name + ".";
+            };
+            return row;
+        }
+
+        private async Task AddRobloxGameAsync(RobloxGameInfo info)
+        {
+            var existing = _data.Games.FirstOrDefault(g =>
+                g.Kind == "roblox" && g.RobloxUniverseId == info.UniverseId);
+            if (existing != null)
+            {
+                _selected = existing;
+                RenderAll();
+                return;
+            }
+            var game = new GameEntry
+            {
+                Name = info.Name,
+                Kind = "roblox",
+                RobloxPlaceId = info.PlaceId,
+                RobloxUniverseId = info.UniverseId,
+            };
+            await SaveRobloxArtAsync(game, info);
+            _data.Games.Add(game);
+            _selected = game;
+            Store.Save(_data);
+            RenderAll();
+        }
+
+        private void ShowEditGame(GameEntry game)
+        {
+            var nameBox = new TextBox { Text = game.Name };
+            var argsBox = new TextBox { Text = game.LaunchArgs ?? "" };
+            var favBox = new CheckBox { Content = "Favorite", IsChecked = game.Favorite, Margin = new Thickness(0, 16, 0, 0) };
+            var imageBox = new TextBox();
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Edit game"));
+                panel.Children.Add(FieldLabel("Name"));
+                panel.Children.Add(nameBox);
+                if (game.Kind != "roblox")
+                {
+                    panel.Children.Add(FieldLabel("Launch arguments"));
+                    panel.Children.Add(argsBox);
+                }
+                panel.Children.Add(FieldLabel("Your own thumbnail image (optional)"));
+                var imageRow = new Grid();
+                imageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                imageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                imageRow.Children.Add(imageBox);
+                var browse = new Button { Content = "Browse", Margin = new Thickness(10, 0, 0, 0) };
+                Grid.SetColumn(browse, 1);
+                browse.Click += (s, ev) =>
+                {
+                    var dlg = new Microsoft.Win32.OpenFileDialog
+                    {
+                        Filter = "Images (*.png;*.jpg;*.jpeg)|*.png;*.jpg;*.jpeg",
+                        Title = "Pick a thumbnail",
+                    };
+                    if (dlg.ShowDialog() == true) imageBox.Text = dlg.FileName;
+                };
+                imageRow.Children.Add(browse);
+                panel.Children.Add(imageRow);
+                panel.Children.Add(favBox);
+                panel.Children.Add(DialogButtons(
+                    ("Cancel", false, () => CloseDialog(false)),
+                    ("Save", true, () =>
+                    {
+                        if (!string.IsNullOrWhiteSpace(nameBox.Text))
+                            game.Name = nameBox.Text.Trim();
+                        game.LaunchArgs = argsBox.Text.Trim();
+                        game.Favorite = favBox.IsChecked == true;
+                        if (File.Exists(imageBox.Text.Trim()))
+                        {
+                            string dest = game.Id + "_custom" + Path.GetExtension(imageBox.Text.Trim());
+                            try
+                            {
+                                Directory.CreateDirectory(Store.ArtDir);
+                                File.Copy(imageBox.Text.Trim(),
+                                    Path.Combine(Store.ArtDir, dest), true);
+                                game.ArtCustom = dest;
+                                game.ArtWide = dest;
+                                game.ArtPortrait = dest;
+                                game.ArtHero = dest;
+                            }
+                            catch { }
+                        }
+                        Store.Save(_data);
+                        CloseDialog(true);
+                        RenderAll();
+                    })));
+            });
+        }
+
+        private void EditRows_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Edit rows"));
+                panel.Children.Add(DialogBody(
+                    "Rename rows, delete rows you do not want, or make a new one. " +
+                    "Add games to a row by right clicking the game."));
+                var list = new StackPanel();
+                panel.Children.Add(list);
+                void Rebuild()
+                {
+                    list.Children.Clear();
+                    foreach (var row in _data.Rows.ToList())
+                    {
+                        var grid = new Grid { Margin = new Thickness(0, 0, 0, 8) };
+                        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                        var nameBox = new TextBox { Text = row.Name };
+                        grid.Children.Add(nameBox);
+                        var save = new Button { Content = "Rename", Margin = new Thickness(8, 0, 0, 0) };
+                        Grid.SetColumn(save, 1);
+                        var captured = row;
+                        save.Click += (s, ev) =>
+                        {
+                            string old = captured.Name;
+                            string name = nameBox.Text.Trim();
+                            if (string.IsNullOrEmpty(name)) return;
+                            captured.Name = name;
+                            if (_data.Settings.ExpandedRow == old)
+                                _data.Settings.ExpandedRow = name;
+                            Store.Save(_data);
+                            RenderRail();
+                            RenderExpanded();
+                            ShowToast("Row renamed.");
+                        };
+                        grid.Children.Add(save);
+                        var delete = new Button { Content = "Delete", Margin = new Thickness(8, 0, 0, 0) };
+                        Grid.SetColumn(delete, 2);
+                        delete.Click += (s, ev) =>
+                        {
+                            _data.Rows.Remove(captured);
+                            if (_data.Settings.ExpandedRow == captured.Name)
+                                _data.Settings.ExpandedRow = "";
+                            Store.Save(_data);
+                            RenderRail();
+                            RenderExpanded();
+                            Rebuild();
+                        };
+                        grid.Children.Add(delete);
+                        list.Children.Add(grid);
+                    }
+                }
+                Rebuild();
+                var newName = new TextBox();
+                panel.Children.Add(FieldLabel("New row name"));
+                var newRow = new Grid();
+                newRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                newRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                newRow.Children.Add(newName);
+                var add = new Button { Content = "Add row", Margin = new Thickness(8, 0, 0, 0) };
+                Grid.SetColumn(add, 1);
+                add.Click += (s, ev) =>
+                {
+                    string name = newName.Text.Trim();
+                    if (string.IsNullOrEmpty(name)) return;
+                    _data.Rows.Add(new RowDef { Name = name });
+                    newName.Text = "";
+                    Store.Save(_data);
+                    RenderRail();
+                    Rebuild();
+                };
+                newRow.Children.Add(add);
+                panel.Children.Add(newRow);
+                panel.Children.Add(DialogButtons(("Done", true, () => CloseDialog(true))));
+            });
+        }
+
+
+        private async Task RestoreLoginAsync()
+        {
+            try
+            {
+                if (_data.Settings.UseWatchbloxLogin)
+                {
+                    await TryWatchbloxLoginAsync(prompt: false);
+                    return;
+                }
+                string cookie = Store.Unprotect(_data.Settings.EncryptedCookie);
+                if (string.IsNullOrEmpty(cookie)) return;
+                _roblox.SetCookie(cookie);
+                var user = await _roblox.GetAuthenticatedUserAsync();
+                _data.Settings.RobloxUsername = user.Username;
+                _data.Settings.RobloxUserId = user.Id;
+                Store.Save(_data);
+            }
+            catch
+            {
+                _roblox.ClearCookie();
+            }
+            UpdateMenuStatus();
+        }
+
+        private async Task<bool> TryWatchbloxLoginAsync(bool prompt)
+        {
+            try
+            {
+                string cookie = Store.ReadWatchbloxCookie();
+                if (string.IsNullOrEmpty(cookie))
+                {
+                    if (prompt) ShowToast("No Watchblox login found on this PC.");
+                    return false;
+                }
+                var probe = new RobloxService();
+                probe.SetCookie(cookie);
+                var user = await probe.GetAuthenticatedUserAsync();
+                if (prompt)
+                {
+                    bool yes = await PromptAsync("Use your Watchblox login?",
+                        "Found your Watchblox login as " + user.Username + ". " +
+                        "Playdeck can use it to load your Roblox favorites, " +
+                        "recently played games, and friends. It reads the login " +
+                        "from Watchblox each time and never changes Watchblox.",
+                        "Use it", "No thanks");
+                    if (!yes)
+                    {
+                        _data.Settings.WatchbloxPromptDone = true;
+                        Store.Save(_data);
+                        return false;
+                    }
+                }
+                _roblox.SetCookie(cookie);
+                var me = await _roblox.GetAuthenticatedUserAsync();
+                _data.Settings.UseWatchbloxLogin = true;
+                _data.Settings.WatchbloxPromptDone = true;
+                _data.Settings.RobloxUsername = me.Username;
+                _data.Settings.RobloxUserId = me.Id;
+                Store.Save(_data);
+                UpdateMenuStatus();
+                _friendsTimer.Start();
+                await PullRobloxLibraryAsync();
+                await RefreshFriendsAsync();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (prompt) ShowMessage("Watchblox login", "Could not use that login. " + ex.Message);
+                return false;
+            }
+        }
+
+        private async Task OfferWatchbloxLoginAsync()
+        {
+            if (_data.Settings.WatchbloxPromptDone) return;
+            await TryWatchbloxLoginAsync(prompt: true);
+        }
+
+        private async void UseWatchblox_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            await TryWatchbloxLoginAsync(prompt: true);
+        }
+
+        private async void RobloxLogin_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            FriendsPanel.Visibility = Visibility.Collapsed;
+            var window = new LoginWindow { Owner = this };
+            if (window.ShowDialog() != true || string.IsNullOrEmpty(window.SessionCookie))
+                return;
+            try
+            {
+                _roblox.SetCookie(window.SessionCookie);
+                var user = await _roblox.GetAuthenticatedUserAsync();
+                _data.Settings.EncryptedCookie = Store.Protect(window.SessionCookie);
+                _data.Settings.UseWatchbloxLogin = false;
+                _data.Settings.RobloxUsername = user.Username;
+                _data.Settings.RobloxUserId = user.Id;
+                Store.Save(_data);
+                UpdateMenuStatus();
+                ShowToast("Logged in as " + user.Username);
+                _friendsTimer.Start();
+                await PullRobloxLibraryAsync();
+                await RefreshFriendsAsync();
+            }
+            catch (Exception ex)
+            {
+                _roblox.ClearCookie();
+                ShowMessage("Login failed", ex.Message);
+            }
+        }
+
+        private void RobloxLogout_Click(object sender, RoutedEventArgs e)
+        {
+            _roblox.ClearCookie();
+            _data.Settings.EncryptedCookie = "";
+            _data.Settings.UseWatchbloxLogin = false;
+            _data.Settings.RobloxUsername = "";
+            _data.Settings.RobloxUserId = 0;
+            Store.Save(_data);
+            _friendsTimer.Stop();
+            FriendsBadge.Visibility = Visibility.Collapsed;
+            FriendsList.Children.Clear();
+            UpdateMenuStatus();
+            ShowToast("Logged out of Roblox.");
+        }
+
+        private async Task PullRobloxLibraryAsync()
+        {
+            if (!_roblox.IsLoggedIn || _roblox.CurrentUser == null) return;
+            try
+            {
+                var favorites = await _roblox.GetFavoritesAsync(_roblox.CurrentUser.Id);
+                var recent = await _roblox.GetRecentlyPlayedAsync();
+                int added = 0;
+                foreach (var info in favorites.Concat(recent))
+                {
+                    if (_data.Games.Any(g => g.Kind == "roblox"
+                        && g.RobloxUniverseId == info.UniverseId)) continue;
+                    var game = new GameEntry
+                    {
+                        Name = info.Name,
+                        Kind = "roblox",
+                        RobloxPlaceId = info.PlaceId,
+                        RobloxUniverseId = info.UniverseId,
+                    };
+                    await SaveRobloxArtAsync(game, info);
+                    _data.Games.Add(game);
+                    added++;
+                }
+                Store.Save(_data);
+                RenderAll();
+                if (added > 0)
+                    ShowToast("Added " + added + " Roblox " + (added == 1 ? "game." : "games."));
+            }
+            catch (Exception ex)
+            {
+                ShowToast("Could not load your Roblox games. " + ex.Message);
+            }
+        }
+
+        private async Task RefreshFriendsAsync()
+        {
+            try
+            {
+                if (!_roblox.IsLoggedIn || _roblox.CurrentUser == null)
+                {
+                    FriendsStatus.Text = "Log in with Roblox to see your friends here.";
+                    FriendsLoginButton.Visibility = Visibility.Visible;
+                    FriendsBadge.Visibility = Visibility.Collapsed;
+                    return;
+                }
+                FriendsLoginButton.Visibility = Visibility.Collapsed;
+                var friends = await _roblox.GetFriendsAsync(_roblox.CurrentUser.Id);
+                int online = friends.Count(f => f.PresenceType > 0);
+                FriendsBadgeText.Text = online.ToString();
+                FriendsBadge.Visibility = online > 0 ? Visibility.Visible : Visibility.Collapsed;
+                FriendsStatus.Text = online > 0
+                    ? online + (online == 1 ? " friend online" : " friends online")
+                    : "No friends online right now.";
+                FriendsList.Children.Clear();
+                foreach (var friend in friends.Take(60))
+                    FriendsList.Children.Add(FriendRow(friend));
+            }
+            catch (Exception ex)
+            {
+                FriendsStatus.Text = "Could not load friends. " + ex.Message;
+            }
+        }
+
+        private Border FriendRow(RobloxFriend friend)
+        {
+            var row = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x23, 0x2B, 0x35)),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(10),
+                Margin = new Thickness(0, 0, 0, 8),
+            };
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var avatar = new Grid { Width = 44, Height = 44 };
+            avatar.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x2A, 0x47, 0x5E)),
+                CornerRadius = new CornerRadius(4),
+                Child = new TextBlock
+                {
+                    Text = string.IsNullOrEmpty(friend.DisplayName)
+                        ? "?" : friend.DisplayName.Substring(0, 1).ToUpperInvariant(),
+                    FontSize = 19,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center,
+                },
+            });
+            if (!string.IsNullOrEmpty(friend.AvatarUrl))
+            {
+                try
+                {
+                    avatar.Children.Add(new Image
+                    {
+                        Source = new BitmapImage(new Uri(friend.AvatarUrl)),
+                        Stretch = Stretch.UniformToFill,
+                    });
+                }
+                catch { }
+            }
+            grid.Children.Add(avatar);
+
+            string status = friend.PresenceType == 2
+                ? "In " + (string.IsNullOrEmpty(friend.LastLocation) ? "a game" : friend.LastLocation)
+                : friend.PresenceType == 3 ? "In Studio"
+                : friend.PresenceType == 1 ? "Online" : "Offline";
+            var text = new StackPanel
+            {
+                Margin = new Thickness(12, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            text.Children.Add(new TextBlock
+            {
+                Text = string.IsNullOrEmpty(friend.DisplayName) ? friend.Username : friend.DisplayName,
+                FontSize = 16,
+                FontWeight = FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            text.Children.Add(new TextBlock
+            {
+                Text = status,
+                FontSize = 13.5,
+                Foreground = friend.PresenceType > 0
+                    ? new SolidColorBrush(Color.FromRgb(0xA4, 0xD0, 0x07))
+                    : new SolidColorBrush(Color.FromRgb(0x8F, 0x98, 0xA3)),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            Grid.SetColumn(text, 1);
+            grid.Children.Add(text);
+
+            if (friend.PresenceType == 2 && friend.PlaceId > 0)
+            {
+                var join = new Button
+                {
+                    Content = "Join",
+                    Padding = new Thickness(14, 6, 14, 6),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                join.Click += (s, e) => LaunchRobloxPlace(friend.PlaceId, friend.GameId);
+                Grid.SetColumn(join, 2);
+                grid.Children.Add(join);
+            }
+            row.Child = grid;
+            return row;
+        }
+
+        private void UpdateMenuStatus()
+        {
+            int count = _data.Games.Count;
+            string login = _roblox.IsLoggedIn && _roblox.CurrentUser != null
+                ? "Logged in as " + _roblox.CurrentUser.Username
+                    + (_data.Settings.UseWatchbloxLogin ? " through Watchblox." : ".")
+                : "Not logged in to Roblox.";
+            MenuStatus.Text = "v" + Updater.CurrentVersion + ". " + count
+                + (count == 1 ? " game. " : " games. ") + login;
+            MenuRobloxButton.Visibility = _roblox.IsLoggedIn
+                ? Visibility.Collapsed : Visibility.Visible;
+            MenuRobloxLogoutButton.Visibility = _roblox.IsLoggedIn
+                ? Visibility.Visible : Visibility.Collapsed;
+            MenuWatchbloxButton.Visibility = !_roblox.IsLoggedIn && Store.WatchbloxInstalled()
+                ? Visibility.Visible : Visibility.Collapsed;
+            if (!_roblox.IsLoggedIn)
+            {
+                FriendsStatus.Text = "Log in with Roblox to see your friends here.";
+                FriendsLoginButton.Visibility = Visibility.Visible;
+            }
+        }
+
+
+        private void UpdateMusic(NowPlaying info)
+        {
+            if (info == null || string.IsNullOrEmpty(info.Title))
+            {
+                MusicPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            MusicPanel.Visibility = Visibility.Visible;
+            MusicTitle.Text = info.Title;
+            MusicArtist.Text = info.Artist;
+            MusicPlayPauseIcon.Data = Geometry.Parse(info.IsPlaying
+                ? "M5,3 H10 V21 H5 Z M14,3 H19 V21 H14 Z"
+                : "M7,3 L20,12 L7,21 Z");
+            double fraction = info.DurationSeconds > 0
+                ? Math.Clamp(info.PositionSeconds / info.DurationSeconds, 0, 1) : 0;
+            MusicProgress.Width = 62 * fraction;
+            if (info.Thumbnail != null && info.Thumbnail.Length > 0)
+            {
+                try
+                {
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = new MemoryStream(info.Thumbnail);
+                    bmp.EndInit();
+                    bmp.Freeze();
+                    MusicArt.Source = bmp;
+                }
+                catch { }
+            }
+            else
+            {
+                MusicArt.Source = null;
+            }
+        }
+
+        private async void MusicPrev_Click(object sender, RoutedEventArgs e)
+            => await _media.PreviousAsync();
+
+        private async void MusicPlayPause_Click(object sender, RoutedEventArgs e)
+            => await _media.PlayPauseAsync();
+
+        private async void MusicNext_Click(object sender, RoutedEventArgs e)
+            => await _media.NextAsync();
+
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XInputGamepad
+        {
+            public ushort Buttons;
+            public byte LeftTrigger;
+            public byte RightTrigger;
+            public short ThumbLX;
+            public short ThumbLY;
+            public short ThumbRX;
+            public short ThumbRY;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct XInputState
+        {
+            public uint PacketNumber;
+            public XInputGamepad Gamepad;
+        }
+
+        [DllImport("xinput1_4.dll", EntryPoint = "XInputGetState")]
+        private static extern int XInputGetState(int userIndex, out XInputState state);
+
+        private ushort _lastButtons;
+        private DateTime _lastStickMove = DateTime.MinValue;
+
+        private void StartGamepadPolling()
+        {
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+            timer.Tick += (s, e) =>
+            {
+                try
+                {
+                    if (XInputGetState(0, out var state) != 0) return;
+                    ushort buttons = state.Gamepad.Buttons;
+                    ushort pressed = (ushort)(buttons & ~_lastButtons);
+                    _lastButtons = buttons;
+                    if (!_introDone)
+                    {
+                        if (pressed != 0) EndIntro();
+                        return;
+                    }
+                    if (DialogOverlay.Visibility == Visibility.Visible) return;
+                    const ushort DpadLeft = 0x0004, DpadRight = 0x0008;
+                    const ushort A = 0x1000, B = 0x2000, Start = 0x0010;
+                    if ((pressed & DpadLeft) != 0) MoveSelection(-1);
+                    else if ((pressed & DpadRight) != 0) MoveSelection(1);
+                    else if ((pressed & A) != 0 && _selected != null) LaunchGame(_selected);
+                    else if ((pressed & B) != 0)
+                    {
+                        MenuPanel.Visibility = Visibility.Collapsed;
+                        FriendsPanel.Visibility = Visibility.Collapsed;
+                    }
+                    else if ((pressed & Start) != 0) TogglePanel(MenuPanel);
+
+                    short stickX = state.Gamepad.ThumbLX;
+                    if (Math.Abs((int)stickX) > 16000
+                        && (DateTime.UtcNow - _lastStickMove).TotalMilliseconds > 320)
+                    {
+                        _lastStickMove = DateTime.UtcNow;
+                        MoveSelection(stickX > 0 ? 1 : -1);
+                    }
+                }
+                catch { }
+            };
+            timer.Start();
+        }
+    }
+}

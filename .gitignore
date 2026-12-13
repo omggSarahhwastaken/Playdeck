@@ -1,0 +1,8 @@
+bin/
+obj/
+publish/
+*.user
+*.suo
+.vs/
+PlaydeckSetup_x64.exe
+*.pdb
