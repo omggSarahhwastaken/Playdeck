@@ -9,7 +9,7 @@
         <SolidColorBrush x:Key="BorderBrush2" Color="#2E3742"/>
         <SolidColorBrush x:Key="TextBrush" Color="#FFFFFF"/>
         <SolidColorBrush x:Key="Muted" Color="#9AA4AE"/>
-        <SolidColorBrush x:Key="Accent" Color="#8B5CF6"/>
+        <SolidColorBrush x:Key="Accent" Color="#14B8A6"/>
         <SolidColorBrush x:Key="Green" Color="#A4D007"/>
 
         <Style TargetType="Window">
@@ -52,8 +52,8 @@
         </Style>
 
         <Style x:Key="AccentButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-            <Setter Property="Background" Value="{StaticResource Accent}"/>
-            <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+            <Setter Property="Background" Value="{DynamicResource Accent}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
             <Setter Property="FontWeight" Value="SemiBold"/>
         </Style>
 

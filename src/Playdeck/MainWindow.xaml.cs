@@ -127,6 +127,15 @@ namespace Playdeck
                 _data.Settings.VitalsDefaultMigrated = true;
                 Store.Save(_data);
             }
+            if (!_data.Settings.AccentDefaultMigrated)
+            {
+                // Teal is the default accent now. Purple was only the
+                // old default, nobody picked it, so move those over.
+                if (_data.Settings.AccentColor == "Purple")
+                    _data.Settings.AccentColor = "Teal";
+                _data.Settings.AccentDefaultMigrated = true;
+                Store.Save(_data);
+            }
             _steamUpdates = Scanner.SteamUpdatesPending();
             var ordered = OrderedGames();
             if (ordered.Count > 0) _selected = ordered[0];
@@ -382,11 +391,11 @@ namespace Playdeck
         {
             switch (_data.Settings.AccentColor)
             {
+                case "Purple": return Color.FromRgb(0x8B, 0x5C, 0xF6);
                 case "Pink": return Color.FromRgb(0xEC, 0x48, 0x99);
                 case "Blue": return Color.FromRgb(0x3B, 0x82, 0xF6);
-                case "Teal": return Color.FromRgb(0x14, 0xB8, 0xA6);
                 case "Red": return Color.FromRgb(0xEF, 0x44, 0x44);
-                default: return Color.FromRgb(0x8B, 0x5C, 0xF6);
+                default: return Color.FromRgb(0x14, 0xB8, 0xA6);
             }
         }
 
@@ -398,17 +407,32 @@ namespace Playdeck
 
         private void ApplyAccent()
         {
-            var c = AccentValue();
-            ((SolidColorBrush)FindResource("AccentBrush")).Color = c;
-            ((SolidColorBrush)FindResource("AccentSoftBrush")).Color =
-                Color.FromArgb(0x2E, c.R, c.G, c.B);
-            ((SolidColorBrush)FindResource("AccentPressedBrush")).Color =
-                Color.FromArgb(0x4D, c.R, c.G, c.B);
-            if (Application.Current.Resources["Accent"] is SolidColorBrush app)
-                app.Color = c;
+            // XAML resource brushes are frozen, so swap in fresh ones
+            // instead of changing the color on the shared brush.
+            try
+            {
+                SetAccentBrushes(AccentValue());
+            }
+            catch
+            {
+                // Never let a bad accent setting stop the app opening.
+                try { SetAccentBrushes(Color.FromRgb(0x14, 0xB8, 0xA6)); }
+                catch { }
+            }
             SearchBox.BorderBrush = AccentBrush();
             SearchBox.CaretBrush = AccentBrush();
             ApplySelectionStyle();
+        }
+
+        private void SetAccentBrushes(Color c)
+        {
+            Resources["AccentBrush"] = new SolidColorBrush(c);
+            Resources["AccentSoftBrush"] = new SolidColorBrush(
+                Color.FromArgb(0x2E, c.R, c.G, c.B));
+            Resources["AccentPressedBrush"] = new SolidColorBrush(
+                Color.FromArgb(0x4D, c.R, c.G, c.B));
+            Application.Current.Resources["Accent"] =
+                new SolidColorBrush(c);
         }
 
         // Grow the hovered tile in place. Transform only, so neighbors
@@ -848,6 +872,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.1.8"] = new[]
+            {
+                "Fixed a crash on launch",
+            },
             ["0.1.7"] = new[]
             {
                 "Controller support, full pad navigation",

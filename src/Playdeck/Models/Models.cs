@@ -80,7 +80,8 @@ namespace Playdeck.Models
         public string OnGameLaunch { get; set; } = "Stay open";
         public bool ShowVitals { get; set; } = true;
         public bool VitalsDefaultMigrated { get; set; }
-        public string AccentColor { get; set; } = "Purple";
+        public string AccentColor { get; set; } = "Teal";
+        public bool AccentDefaultMigrated { get; set; }
         public string SortOrder { get; set; } = "Recent";
         public string LastSeenVersion { get; set; } = "";
     }
