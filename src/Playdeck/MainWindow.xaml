@@ -157,7 +157,7 @@
                         HorizontalAlignment="Left" VerticalAlignment="Top"/>
 
             <!-- expanded row -->
-            <StackPanel x:Name="ExpandedPanel" Margin="346,700,40,0"
+            <StackPanel x:Name="ExpandedPanel" Margin="346,664,40,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Visibility="Collapsed" ClipToBounds="False">
                 <TextBlock x:Name="ExpandedLabel" FontSize="24" FontWeight="SemiBold"
@@ -166,7 +166,7 @@
                               VerticalScrollBarVisibility="Disabled" Margin="0,4,0,0"
                               Width="1550" ClipToBounds="False">
                     <StackPanel x:Name="ExpandedCards" Orientation="Horizontal"
-                                Margin="12,26,0,26" ClipToBounds="False"/>
+                                Margin="12,18,0,18" ClipToBounds="False"/>
                 </ScrollViewer>
             </StackPanel>
 

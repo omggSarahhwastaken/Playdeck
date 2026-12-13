@@ -808,12 +808,40 @@ namespace Playdeck
             }
         }
 
+        // The scene is a fixed 1920x1080 canvas scaled by the Viewbox,
+        // so these numbers hold at any screen size. Collapsed keeps the
+        // original spots. Expanded shifts the tile row and name up so
+        // the row label, cards and empty message all clear the name and
+        // playtime line instead of landing on top of them.
+        // Expanded, in canvas pixels: grown large tile 157 to 515,
+        // name 540 to 604, playtime 612 to 636, row label 664 to 693,
+        // cards 715 to 981 (grown card 691 to 1005), vitals start
+        // around 1042. Nothing overlaps.
+        private void LayoutScene(bool expanded)
+        {
+            MoveTo(TileRow, new Thickness(346, expanded ? 116 : 200, 0, 0));
+            MoveTo(MetaPanel, new Thickness(346, expanded ? 540 : 628, 0, 0));
+            MoveTo(ExpandedPanel, new Thickness(346, 664, 40, 0));
+        }
+
+        private void MoveTo(FrameworkElement el, Thickness target)
+        {
+            if (el.Margin == target) return;
+            var anim = new ThicknessAnimation(el.Margin, target,
+                TimeSpan.FromMilliseconds(220))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            el.BeginAnimation(MarginProperty, anim);
+        }
+
         private void RenderExpanded()
         {
             var row = AllRows().FirstOrDefault(r => r.Name == _data.Settings.ExpandedRow);
             if (row == null || OrderedGames().Count == 0)
             {
                 ExpandedPanel.Visibility = Visibility.Collapsed;
+                LayoutScene(false);
                 return;
             }
             var games = RowGames(row);
@@ -839,6 +867,7 @@ namespace Playdeck
                 ExpandedCards.Children.Add(card);
             }
             ExpandedPanel.Visibility = Visibility.Visible;
+            LayoutScene(true);
             ApplySelectionStyle();
         }
 
@@ -1022,6 +1051,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.3"] = new[]
+            {
+                "bug fixes",
+            },
             ["0.2.2"] = new[]
             {
                 "Check for missing games in the menu, re-find or remove them",
@@ -2894,7 +2927,11 @@ namespace Playdeck
             else _ = _media.RefreshAsync();
             RailPanel.Visibility = _data.Games.Count == 0 || !st.ShowRail
                 ? Visibility.Collapsed : Visibility.Visible;
-            if (!st.ShowRail) ExpandedPanel.Visibility = Visibility.Collapsed;
+            if (!st.ShowRail)
+            {
+                ExpandedPanel.Visibility = Visibility.Collapsed;
+                LayoutScene(false);
+            }
             VitalsText.Visibility = st.ShowVitals
                 ? Visibility.Visible : Visibility.Collapsed;
             if (st.ShowVitals && !_vitalsTimer.IsEnabled)
