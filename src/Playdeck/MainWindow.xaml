@@ -6,6 +6,47 @@
         Background="#0E141B" Foreground="White" FontFamily="Segoe UI"
         KeyDown="Window_KeyDown" PreviewKeyDown="Window_PreviewKeyDown"
         MouseWheel="Window_MouseWheel">
+    <Window.Resources>
+        <!-- plain text menu row, no button box -->
+        <Style x:Key="SceneMenuButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#C7D0D8"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="18,11"/>
+            <Setter Property="FontSize" Value="27"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid>
+                            <Border x:Name="Bd" Background="{TemplateBinding Background}"
+                                    CornerRadius="8"/>
+                            <Border x:Name="Bar" Width="4" HorizontalAlignment="Left"
+                                    Background="#8B5CF6" CornerRadius="2" Opacity="0"/>
+                            <ContentPresenter Margin="16,0,0,0" HorizontalAlignment="Left"
+                                              VerticalAlignment="Center"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2E8B5CF6"/>
+                                <Setter TargetName="Bar" Property="Opacity" Value="1"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2E8B5CF6"/>
+                                <Setter TargetName="Bar" Property="Opacity" Value="1"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#4D8B5CF6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
     <Viewbox Stretch="Uniform">
         <Grid x:Name="Root" Width="1920" Height="1080" Background="#0E141B">
             <Image x:Name="BgA" Stretch="UniformToFill"/>
@@ -67,10 +108,11 @@
             </StackPanel>
 
             <!-- game row -->
-            <Grid x:Name="TileRow" Margin="330,250,0,0" Height="360"
-                  VerticalAlignment="Top" HorizontalAlignment="Left" Width="1590">
+            <Grid x:Name="TileRow" Margin="330,200,0,0" Height="440"
+                  VerticalAlignment="Top" HorizontalAlignment="Left" Width="1590"
+                  ClipToBounds="False">
                 <StackPanel x:Name="CapsuleStrip" Orientation="Horizontal"
-                            Margin="0,67,0,0" VerticalAlignment="Top"/>
+                            VerticalAlignment="Center" ClipToBounds="False"/>
             </Grid>
 
             <!-- name and playtime -->
@@ -89,15 +131,16 @@
                         HorizontalAlignment="Left" VerticalAlignment="Top"/>
 
             <!-- expanded row -->
-            <StackPanel x:Name="ExpandedPanel" Margin="330,736,40,0"
+            <StackPanel x:Name="ExpandedPanel" Margin="330,700,40,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
-                        Visibility="Collapsed">
+                        Visibility="Collapsed" ClipToBounds="False">
                 <TextBlock x:Name="ExpandedLabel" FontSize="24" FontWeight="SemiBold"
                            Foreground="#C7D0D8"/>
                 <ScrollViewer HorizontalScrollBarVisibility="Hidden"
-                              VerticalScrollBarVisibility="Disabled" Margin="0,12,0,0"
-                              Width="1550">
-                    <StackPanel x:Name="ExpandedCards" Orientation="Horizontal"/>
+                              VerticalScrollBarVisibility="Disabled" Margin="0,4,0,0"
+                              Width="1550" ClipToBounds="False">
+                    <StackPanel x:Name="ExpandedCards" Orientation="Horizontal"
+                                Margin="0,26,0,26" ClipToBounds="False"/>
                 </ScrollViewer>
             </StackPanel>
 
@@ -163,54 +206,87 @@
                 </StackPanel>
             </StackPanel>
 
-            <!-- friends panel -->
-            <Border x:Name="FriendsPanel" Width="400" MaxHeight="640"
-                    HorizontalAlignment="Right" VerticalAlignment="Top"
-                    Margin="0,92,40,0" Background="#F2171D25" BorderBrush="#2E3742"
-                    BorderThickness="1" CornerRadius="8" Visibility="Collapsed">
-                <StackPanel Margin="14">
-                    <TextBlock Text="Friends" FontSize="22" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="FriendsStatus" FontSize="15" Foreground="#9AA4AE"
-                               TextWrapping="Wrap" Margin="0,8,0,10"/>
-                    <ScrollViewer MaxHeight="470" VerticalScrollBarVisibility="Auto">
+            <!-- friends, part of the scene, fades in from the right -->
+            <Grid x:Name="FriendsPanel" Visibility="Collapsed" Opacity="0"
+                  MouseDown="Overlay_MouseDown">
+                <Rectangle>
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="1,0" EndPoint="0,0">
+                            <GradientStop Color="#E60A0E13" Offset="0"/>
+                            <GradientStop Color="#B30A0E13" Offset="0.3"/>
+                            <GradientStop Color="#000A0E13" Offset="0.58"/>
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+                <StackPanel x:Name="FriendsContent" Width="440"
+                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="0,104,56,0">
+                    <StackPanel.RenderTransform>
+                        <TranslateTransform/>
+                    </StackPanel.RenderTransform>
+                    <TextBlock Text="Friends" FontSize="38" FontWeight="Bold"/>
+                    <TextBlock x:Name="FriendsStatus" FontSize="17" Foreground="#9AA4AE"
+                               TextWrapping="Wrap" Margin="2,8,0,16"/>
+                    <ScrollViewer MaxHeight="720" VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="FriendsList"/>
                     </ScrollViewer>
                     <Button x:Name="FriendsLoginButton" Content="Log in with Roblox"
-                            Margin="0,12,0,0" Click="RobloxLogin_Click" Visibility="Collapsed"/>
+                            Style="{StaticResource SceneMenuButton}" FontSize="22"
+                            Margin="0,10,0,0" Click="RobloxLogin_Click" Visibility="Collapsed"/>
                 </StackPanel>
-            </Border>
+            </Grid>
 
-            <!-- menu panel -->
-            <Border x:Name="MenuPanel" Width="360"
-                    HorizontalAlignment="Left" VerticalAlignment="Top"
-                    Margin="28,92,0,0" Background="#F2171D25" BorderBrush="#2E3742"
-                    BorderThickness="1" CornerRadius="8" Visibility="Collapsed">
-                <StackPanel Margin="14">
-                    <TextBlock Text="Playdeck" FontSize="22" FontWeight="SemiBold"/>
-                    <TextBlock x:Name="MenuStatus" FontSize="14" Foreground="#9AA4AE"
-                               TextWrapping="Wrap" Margin="0,6,0,12"/>
-                    <Button Content="Scan for games" Margin="0,0,0,8" Click="Scan_Click"/>
-                    <Button Content="Scan all drives" Margin="0,0,0,8" Click="ScanAll_Click"/>
-                    <Button Content="Add a game" Margin="0,0,0,8" Click="AddApp_Click"/>
-                    <Button Content="Add a Roblox game" Margin="0,0,0,8" Click="AddRoblox_Click"/>
-                    <Button Content="Edit rows" Margin="0,0,0,8" Click="EditRows_Click"/>
+            <!-- menu, part of the scene, fades in from the left -->
+            <Grid x:Name="MenuPanel" Visibility="Collapsed" Opacity="0"
+                  MouseDown="Overlay_MouseDown">
+                <Rectangle>
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Color="#E60A0E13" Offset="0"/>
+                            <GradientStop Color="#B30A0E13" Offset="0.3"/>
+                            <GradientStop Color="#000A0E13" Offset="0.58"/>
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+                <StackPanel x:Name="MenuContent" Width="470"
+                            HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Margin="56,104,0,0">
+                    <StackPanel.RenderTransform>
+                        <TranslateTransform/>
+                    </StackPanel.RenderTransform>
+                    <TextBlock Text="Playdeck" FontSize="42" FontWeight="Bold"/>
+                    <TextBlock x:Name="MenuStatus" FontSize="16" Foreground="#9AA4AE"
+                               TextWrapping="Wrap" Margin="2,6,0,26"/>
+                    <Button Content="Scan for games" Style="{StaticResource SceneMenuButton}"
+                            Click="Scan_Click"/>
+                    <Button Content="Scan all drives" Style="{StaticResource SceneMenuButton}"
+                            Click="ScanAll_Click"/>
+                    <Button Content="Add a game" Style="{StaticResource SceneMenuButton}"
+                            Click="AddApp_Click"/>
+                    <Button Content="Add a Roblox game" Style="{StaticResource SceneMenuButton}"
+                            Click="AddRoblox_Click"/>
+                    <Button Content="Edit rows" Style="{StaticResource SceneMenuButton}"
+                            Click="EditRows_Click"/>
                     <Button x:Name="MenuRobloxButton" Content="Log in with Roblox"
-                            Margin="0,0,0,8" Click="RobloxLogin_Click"/>
+                            Style="{StaticResource SceneMenuButton}" Click="RobloxLogin_Click"/>
                     <Button x:Name="MenuWatchbloxButton" Content="Use Watchblox login"
-                            Margin="0,0,0,8" Click="UseWatchblox_Click" Visibility="Collapsed"/>
+                            Style="{StaticResource SceneMenuButton}" Click="UseWatchblox_Click"
+                            Visibility="Collapsed"/>
                     <Button x:Name="MenuRobloxLogoutButton" Content="Log out of Roblox"
-                            Margin="0,0,0,8" Click="RobloxLogout_Click" Visibility="Collapsed"/>
-                    <Button Content="Check for updates" Margin="0,0,0,8"
+                            Style="{StaticResource SceneMenuButton}" Click="RobloxLogout_Click"
+                            Visibility="Collapsed"/>
+                    <Button Content="Check for updates" Style="{StaticResource SceneMenuButton}"
                             Click="CheckUpdates_Click"/>
-                    <Button Content="Exit Playdeck" Click="Exit_Click"/>
+                    <Button Content="Exit Playdeck" Style="{StaticResource SceneMenuButton}"
+                            Click="Exit_Click"/>
                 </StackPanel>
-            </Border>
+            </Grid>
 
             <!-- dialog overlay -->
-            <Grid x:Name="DialogOverlay" Background="#99000000" Visibility="Collapsed">
+            <Grid x:Name="DialogOverlay" Background="#B3000000" Visibility="Collapsed">
                 <Border Width="640" MaxHeight="860" HorizontalAlignment="Center"
-                        VerticalAlignment="Center" Background="#171D25"
-                        BorderBrush="#2E3742" BorderThickness="1" CornerRadius="10">
+                        VerticalAlignment="Center" Background="#E6171D25"
+                        CornerRadius="14">
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="DialogContent" Margin="30"/>
                     </ScrollViewer>

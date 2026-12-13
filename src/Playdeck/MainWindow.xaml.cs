@@ -313,8 +313,13 @@ namespace Playdeck
         // scrolling is wheel, keys and controller only.
         private void HoverSelect(GameEntry game)
         {
+            if (PanelOpen) return;
             if (_selected != game) SelectGame(game);
         }
+
+        private bool PanelOpen =>
+            MenuPanel.Visibility == Visibility.Visible
+            || FriendsPanel.Visibility == Visibility.Visible;
 
         // Grow the hovered tile in place. Transform only, so neighbors
         // never move and the strip never scrolls.
@@ -718,6 +723,7 @@ namespace Playdeck
         {
             if (!_introDone) { EndIntro(); return; }
             if (DialogOverlay.Visibility == Visibility.Visible) return;
+            if (PanelOpen) return;
             if ((DateTime.UtcNow - _lastWheel).TotalMilliseconds < 280) return;
             _lastWheel = DateTime.UtcNow;
             MoveSelection(e.Delta < 0 ? 1 : -1, scrollStrip: true);
@@ -732,6 +738,7 @@ namespace Playdeck
                 return;
             }
             if (DialogOverlay.Visibility == Visibility.Visible) return;
+            if (PanelOpen) return;
             if (SearchBox.IsKeyboardFocused) return;
             // Type anywhere to search.
             string text = e.Key.ToString();
@@ -754,6 +761,27 @@ namespace Playdeck
             if (DialogOverlay.Visibility == Visibility.Visible)
             {
                 if (e.Key == Key.Escape) CloseDialog(false);
+                return;
+            }
+            if (PanelOpen)
+            {
+                if (e.Key == Key.Escape)
+                {
+                    ClosePanel(MenuPanel);
+                    ClosePanel(FriendsPanel);
+                }
+                else if (MenuPanel.Visibility == Visibility.Visible
+                    && (e.Key == Key.Up || e.Key == Key.Down))
+                {
+                    MoveMenuFocus(e.Key == Key.Down ? 1 : -1);
+                }
+                else if (e.Key == Key.Enter
+                    && MenuPanel.Visibility == Visibility.Visible)
+                {
+                    MenuItems().FirstOrDefault(b => b.IsKeyboardFocused)
+                        ?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    e.Handled = true;
+                }
                 return;
             }
             switch (e.Key)
@@ -813,13 +841,70 @@ namespace Playdeck
             }
         }
 
-        private void TogglePanel(Border panel)
+        private void TogglePanel(Grid panel)
         {
             bool show = panel.Visibility != Visibility.Visible;
-            MenuPanel.Visibility = Visibility.Collapsed;
-            FriendsPanel.Visibility = Visibility.Collapsed;
-            panel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (panel != MenuPanel) ClosePanel(MenuPanel);
+            if (panel != FriendsPanel) ClosePanel(FriendsPanel);
+            if (show) OpenPanel(panel);
+            else ClosePanel(panel);
             if (show && panel == FriendsPanel) _ = RefreshFriendsAsync();
+        }
+
+        // Menu and friends fade in over the game art, no window box.
+        private void OpenPanel(Grid panel)
+        {
+            panel.Tag = null;
+            panel.Visibility = Visibility.Visible;
+            panel.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.18)));
+            var content = panel == MenuPanel ? MenuContent : FriendsContent;
+            var slide = (TranslateTransform)content.RenderTransform;
+            slide.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(panel == MenuPanel ? -26 : 26, 0,
+                    TimeSpan.FromSeconds(0.22))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                });
+            if (panel == MenuPanel)
+                MenuItems().FirstOrDefault()?.Focus();
+        }
+
+        private void ClosePanel(Grid panel)
+        {
+            if (panel.Visibility != Visibility.Visible) return;
+            panel.Tag = "closing";
+            var fade = new DoubleAnimation(0, TimeSpan.FromSeconds(0.14));
+            fade.Completed += (s, e) =>
+            {
+                if ((string)panel.Tag == "closing")
+                    panel.Visibility = Visibility.Collapsed;
+            };
+            panel.BeginAnimation(OpacityProperty, fade);
+        }
+
+        private List<Button> MenuItems() =>
+            MenuContent.Children.OfType<Button>()
+                .Where(b => b.Visibility == Visibility.Visible).ToList();
+
+        private void MoveMenuFocus(int dir)
+        {
+            var items = MenuItems();
+            if (items.Count == 0) return;
+            int i = items.FindIndex(b => b.IsKeyboardFocused);
+            i = i < 0 ? 0 : (i + dir + items.Count) % items.Count;
+            items[i].Focus();
+        }
+
+        private void Overlay_MouseDown(object sender, MouseButtonEventArgs e)
+        {
+            // Clicks on a row do their thing, clicks anywhere else close.
+            var node = e.OriginalSource as DependencyObject;
+            while (node != null && !(node is Button))
+                node = VisualTreeHelper.GetParent(node);
+            if (node is Button) return;
+            ClosePanel(MenuPanel);
+            ClosePanel(FriendsPanel);
         }
 
         private void MenuButton_Click(object sender, RoutedEventArgs e) => TogglePanel(MenuPanel);
@@ -1736,11 +1821,14 @@ namespace Playdeck
         {
             var row = new Border
             {
-                Background = new SolidColorBrush(Color.FromRgb(0x23, 0x2B, 0x35)),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(10),
-                Margin = new Thickness(0, 0, 0, 8),
+                Background = Brushes.Transparent,
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 4),
             };
+            row.MouseEnter += (s, e) => row.Background =
+                new SolidColorBrush(Color.FromArgb(0x2E, 0x8B, 0x5C, 0xF6));
+            row.MouseLeave += (s, e) => row.Background = Brushes.Transparent;
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
