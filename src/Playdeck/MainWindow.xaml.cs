@@ -30,6 +30,7 @@ namespace Playdeck
         private bool _searchOpen;
         private CancellationTokenSource _scanCts;
         private DateTime _lastWheel = DateTime.MinValue;
+        private Point? _hoverAnchor;
         private readonly DispatcherTimer _toastTimer = new DispatcherTimer();
         private readonly DispatcherTimer _friendsTimer = new DispatcherTimer();
 
@@ -256,6 +257,25 @@ namespace Playdeck
             if (rebuildStrip) RenderCapsules();
         }
 
+        // Hovering promotes a game to the hero, which rebuilds the strip
+        // and drops a different tile under the cursor. Without this guard
+        // that tile hovers too and it skips through the whole library.
+        // Only count a hover once the mouse has actually moved since the
+        // last one.
+        private void HoverSelect(GameEntry game)
+        {
+            if (_selected == game) return;
+            Point pos = Mouse.GetPosition(this);
+            if (_hoverAnchor.HasValue)
+            {
+                double dx = pos.X - _hoverAnchor.Value.X;
+                double dy = pos.Y - _hoverAnchor.Value.Y;
+                if (dx * dx + dy * dy < 48 * 48) return;
+            }
+            _hoverAnchor = pos;
+            SelectGame(game);
+        }
+
         private void Crossfade(Image a, Image b, BitmapImage source)
         {
             var show = _bgFlip ? a : b;
@@ -322,7 +342,7 @@ namespace Playdeck
             border.MouseEnter += (s, e) =>
             {
                 border.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
-                if (_selected != game) SelectGame(game);
+                HoverSelect(game);
             };
             border.MouseLeave += (s, e) => border.BorderBrush = Brushes.Transparent;
             border.MouseLeftButtonUp += (s, e) => LaunchGame(game);
@@ -485,7 +505,7 @@ namespace Playdeck
             panel.MouseEnter += (s, e) =>
             {
                 thumb.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
-                if (_selected != game) SelectGame(game);
+                HoverSelect(game);
             };
             panel.MouseLeave += (s, e) => thumb.BorderBrush = Brushes.Transparent;
             panel.MouseLeftButtonUp += (s, e) => LaunchGame(game);
@@ -615,6 +635,7 @@ namespace Playdeck
             if (ordered.Count == 0) return;
             int i = ordered.IndexOf(_selected);
             i = (i + dir + ordered.Count) % ordered.Count;
+            _hoverAnchor = null;
             SelectGame(ordered[i]);
         }
 
@@ -755,7 +776,11 @@ namespace Playdeck
             if (string.IsNullOrEmpty(q)) return;
             var hit = OrderedGames().FirstOrDefault(g =>
                 g.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
-            if (hit != null && hit != _selected) SelectGame(hit);
+            if (hit != null && hit != _selected)
+            {
+                _hoverAnchor = null;
+                SelectGame(hit);
+            }
         }
 
         private void SearchBox_KeyDown(object sender, KeyEventArgs e)
