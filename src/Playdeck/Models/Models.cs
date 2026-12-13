@@ -21,6 +21,7 @@ namespace Playdeck.Models
         public string ArtHero { get; set; } = "";
         public string ArtCustom { get; set; } = "";
         public bool Favorite { get; set; }
+        public bool Hidden { get; set; }
         public DateTime AddedUtc { get; set; } = DateTime.UtcNow;
         public DateTime LastPlayedUtc { get; set; } = DateTime.MinValue;
         public double TotalMinutes { get; set; }
@@ -77,7 +78,11 @@ namespace Playdeck.Models
         public string TileSize { get; set; } = "Medium";
         public bool StartWithWindows { get; set; }
         public string OnGameLaunch { get; set; } = "Stay open";
-        public bool ShowVitals { get; set; }
+        public bool ShowVitals { get; set; } = true;
+        public bool VitalsDefaultMigrated { get; set; }
+        public string AccentColor { get; set; } = "Purple";
+        public string SortOrder { get; set; } = "Recent";
+        public string LastSeenVersion { get; set; } = "";
     }
 
     public class LibraryData

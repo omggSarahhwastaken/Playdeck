@@ -116,6 +116,37 @@ namespace Playdeck.Services
             return found;
         }
 
+        // App ids with a Steam update waiting, from the local
+        // appmanifest StateFlags. No network, no login.
+        public static HashSet<long> SteamUpdatesPending()
+        {
+            var pending = new HashSet<long>();
+            foreach (string lib in SteamLibraryFolders())
+            {
+                string steamapps = Path.Combine(lib, "steamapps");
+                if (!Directory.Exists(steamapps)) continue;
+                string[] manifests;
+                try { manifests = Directory.GetFiles(steamapps, "appmanifest_*.acf"); }
+                catch { continue; }
+                foreach (string manifest in manifests)
+                {
+                    try
+                    {
+                        string text = File.ReadAllText(manifest);
+                        long appId = ParseLong(text, "appid");
+                        long flags = ParseLong(text, "StateFlags");
+                        // update required, running, paused, started,
+                        // downloading, or stopping
+                        const long updateBits = 2 | 256 | 512 | 1024 | 131072 | 1048576;
+                        if (appId > 0 && (flags & updateBits) != 0)
+                            pending.Add(appId);
+                    }
+                    catch { }
+                }
+            }
+            return pending;
+        }
+
         private static long ParseLong(string text, string key)
         {
             var m = Regex.Match(text, "\"" + key + "\"\\s+\"(\\d+)\"");

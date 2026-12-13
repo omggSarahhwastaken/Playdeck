@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using Ellipse = System.Windows.Shapes.Ellipse;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
 using Playdeck.Models;
@@ -40,10 +41,18 @@ namespace Playdeck
         private readonly DispatcherTimer _friendsTimer = new DispatcherTimer();
         private readonly DispatcherTimer _vitalsTimer = new DispatcherTimer();
         private long _cpuIdle, _cpuKernel, _cpuUser;
+        private HashSet<long> _steamUpdates = new HashSet<long>();
+        private GameEntry _menuGame;
+        private string _gpuLuidKey;
+        private bool _gpuChecked;
+        private readonly Dictionary<string, PerformanceCounter> _gpuCounters =
+            new Dictionary<string, PerformanceCounter>();
+        private DateTime _gpuCountersAt = DateTime.MinValue;
 
         public MainWindow()
         {
             InitializeComponent();
+            OpenOnPrimaryMonitor();
             _data = Store.Load();
             _toastTimer.Interval = TimeSpan.FromSeconds(3.5);
             _toastTimer.Tick += (s, e) => { Toast.Visibility = Visibility.Collapsed; _toastTimer.Stop(); };
@@ -52,9 +61,32 @@ namespace Playdeck
             Loaded += async (s, e) => await InitAsync();
         }
 
+        // Always open fullscreen on the main monitor, wherever the
+        // cursor is or wherever it was closed last time.
+        private void OpenOnPrimaryMonitor()
+        {
+            WindowState = WindowState.Normal;
+            Left = 0;
+            Top = 0;
+            Width = SystemParameters.PrimaryScreenWidth;
+            Height = SystemParameters.PrimaryScreenHeight;
+            WindowState = WindowState.Maximized;
+        }
+
         private List<GameEntry> OrderedGames()
         {
-            return _data.Games
+            var visible = _data.Games.Where(g => !g.Hidden);
+            if (_data.Settings.SortOrder == "Most played")
+                return visible
+                    .OrderByDescending(g => g.TotalMinutes)
+                    .ThenByDescending(g => g.LastPlayedUtc)
+                    .ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            if (_data.Settings.SortOrder == "A to Z")
+                return visible
+                    .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            return visible
                 .OrderByDescending(g => g.LastPlayedUtc)
                 .ThenByDescending(g => g.Favorite)
                 .ThenBy(g => g.Name, StringComparer.OrdinalIgnoreCase)
@@ -83,15 +115,26 @@ namespace Playdeck
             {
                 Store.Save(_data);
                 if (_selected != null) UpdateMeta(_selected);
+                RenderRail();
+                RenderExpanded();
             });
             _tracker.Start();
 
+            if (!_data.Settings.VitalsDefaultMigrated)
+            {
+                // Vitals are on by default now, including old installs.
+                _data.Settings.ShowVitals = true;
+                _data.Settings.VitalsDefaultMigrated = true;
+                Store.Save(_data);
+            }
+            _steamUpdates = Scanner.SteamUpdatesPending();
             var ordered = OrderedGames();
             if (ordered.Count > 0) _selected = ordered[0];
             ApplySettings();
             RenderAll();
             if (_data.Settings.IntroOnLaunch) PlayIntro();
             else EndIntro();
+            MaybeShowWhatsNew();
 
             await RestoreLoginAsync();
             await FetchMissingArtAsync();
@@ -236,7 +279,7 @@ namespace Playdeck
 
         private void RenderAll()
         {
-            bool empty = _data.Games.Count == 0;
+            bool empty = OrderedGames().Count == 0;
             EmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             TileRow.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             MetaPanel.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
@@ -246,7 +289,8 @@ namespace Playdeck
 
             if (!empty)
             {
-                if (_selected == null || !_data.Games.Contains(_selected))
+                if (_selected == null || _selected.Hidden
+                    || !_data.Games.Contains(_selected))
                     _selected = OrderedGames()[0];
                 SelectGame(_selected);
                 RenderCapsules();
@@ -276,7 +320,7 @@ namespace Playdeck
                 var tile = pair.Value;
                 if (pair.Key == _selected)
                 {
-                    tile.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
+                    tile.BorderBrush = AccentBrush();
                     double left = 330 + i * (TileW + 20);
                     double grow = TileW * 0.38;
                     double lo = Math.Max(0, (left + TileW + grow - 1900) / grow);
@@ -299,7 +343,7 @@ namespace Playdeck
                 if (pair.Key == _selected)
                 {
                     if (thumb != null)
-                        thumb.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
+                        thumb.BorderBrush = AccentBrush();
                     double left = 330 + i * 396;
                     double grow = 380 * 0.18;
                     double lo = Math.Max(0, (left + 380 + grow - 1900) / grow);
@@ -327,10 +371,45 @@ namespace Playdeck
         private bool PanelOpen =>
             MenuPanel.Visibility == Visibility.Visible
             || FriendsPanel.Visibility == Visibility.Visible
-            || SettingsPanel.Visibility == Visibility.Visible;
+            || SettingsPanel.Visibility == Visibility.Visible
+            || GameMenuPanel.Visibility == Visibility.Visible
+            || WhatsNewPanel.Visibility == Visibility.Visible;
 
         private double TileW => _data.Settings.TileSize == "Small" ? 340
             : _data.Settings.TileSize == "Large" ? 460 : 400;
+
+        private Color AccentValue()
+        {
+            switch (_data.Settings.AccentColor)
+            {
+                case "Pink": return Color.FromRgb(0xEC, 0x48, 0x99);
+                case "Blue": return Color.FromRgb(0x3B, 0x82, 0xF6);
+                case "Teal": return Color.FromRgb(0x14, 0xB8, 0xA6);
+                case "Red": return Color.FromRgb(0xEF, 0x44, 0x44);
+                default: return Color.FromRgb(0x8B, 0x5C, 0xF6);
+            }
+        }
+
+        private SolidColorBrush AccentBrush(byte alpha = 0xFF)
+        {
+            var c = AccentValue();
+            return new SolidColorBrush(Color.FromArgb(alpha, c.R, c.G, c.B));
+        }
+
+        private void ApplyAccent()
+        {
+            var c = AccentValue();
+            ((SolidColorBrush)FindResource("AccentBrush")).Color = c;
+            ((SolidColorBrush)FindResource("AccentSoftBrush")).Color =
+                Color.FromArgb(0x2E, c.R, c.G, c.B);
+            ((SolidColorBrush)FindResource("AccentPressedBrush")).Color =
+                Color.FromArgb(0x4D, c.R, c.G, c.B);
+            if (Application.Current.Resources["Accent"] is SolidColorBrush app)
+                app.Color = c;
+            SearchBox.BorderBrush = AccentBrush();
+            SearchBox.CaretBrush = AccentBrush();
+            ApplySelectionStyle();
+        }
 
         // Grow the hovered tile in place. Transform only, so neighbors
         // never move and the strip never scrolls.
@@ -342,7 +421,7 @@ namespace Playdeck
             Panel.SetZIndex(tile, 5);
             tile.Effect = new DropShadowEffect
             {
-                Color = Color.FromRgb(0x8B, 0x5C, 0xF6),
+                Color = AccentValue(),
                 BlurRadius = 36,
                 ShadowDepth = 10,
                 Opacity = 0.45,
@@ -403,6 +482,24 @@ namespace Playdeck
             ApplySelectionStyle();
         }
 
+        private void AddUpdateDot(Grid grid, GameEntry game)
+        {
+            if (game.SteamAppId <= 0 || !_steamUpdates.Contains(game.SteamAppId))
+                return;
+            grid.Children.Add(new Ellipse
+            {
+                Width = 16,
+                Height = 16,
+                Fill = AccentBrush(),
+                Stroke = Brushes.White,
+                StrokeThickness = 2,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 12, 12, 0),
+                ToolTip = "Steam update waiting",
+            });
+        }
+
         private Border MakeCapsule(GameEntry game)
         {
             var border = new Border
@@ -432,15 +529,23 @@ namespace Playdeck
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(18),
                 });
+            AddUpdateDot(grid, game);
             border.Child = grid;
             border.MouseEnter += (s, e) => HoverSelect(game);
             border.MouseLeftButtonUp += (s, e) => LaunchGame(game);
-            border.ContextMenu = GameMenu(game);
+            border.MouseRightButtonUp += (s, e) =>
+            { SelectGame(game); ShowGameMenu(game, e); e.Handled = true; };
             return border;
         }
 
         private List<GameEntry> RowGames(RowDef row)
         {
+            if (row.AutoKind == "continue")
+                return _data.Games
+                    .Where(g => !g.Hidden
+                        && (g.LastPlayedUtc > DateTime.MinValue || g.TotalMinutes > 0))
+                    .OrderByDescending(g => g.LastPlayedUtc)
+                    .ToList();
             if (row.AutoKind == "favorites")
                 return OrderedGames().Where(g => g.Favorite).ToList();
             if (row.AutoKind == "roblox")
@@ -449,14 +554,23 @@ namespace Playdeck
                 return OrderedGames().Where(g => g.SteamAppId > 0).ToList();
             return row.GameIds
                 .Select(id => _data.Games.FirstOrDefault(g => g.Id == id))
-                .Where(g => g != null)
+                .Where(g => g != null && !g.Hidden)
                 .ToList();
+        }
+
+        private List<RowDef> AllRows()
+        {
+            var rows = new List<RowDef>();
+            var cont = new RowDef { Name = "Continue", AutoKind = "continue" };
+            if (RowGames(cont).Count > 0) rows.Add(cont);
+            rows.AddRange(_data.Rows);
+            return rows;
         }
 
         private void RenderRail()
         {
             RailPanel.Children.Clear();
-            foreach (var row in _data.Rows)
+            foreach (var row in AllRows())
             {
                 bool active = _data.Settings.ExpandedRow == row.Name;
                 var panel = new StackPanel
@@ -522,8 +636,8 @@ namespace Playdeck
 
         private void RenderExpanded()
         {
-            var row = _data.Rows.FirstOrDefault(r => r.Name == _data.Settings.ExpandedRow);
-            if (row == null || _data.Games.Count == 0)
+            var row = AllRows().FirstOrDefault(r => r.Name == _data.Settings.ExpandedRow);
+            if (row == null || OrderedGames().Count == 0)
             {
                 ExpandedPanel.Visibility = Visibility.Collapsed;
                 return;
@@ -571,10 +685,11 @@ namespace Playdeck
                 BorderThickness = new Thickness(3),
             };
             var art = ArtCache.For(game, "wide");
+            var thumbGrid = new Grid();
             if (art != null)
-                thumb.Child = new Image { Source = art, Stretch = Stretch.Uniform };
+                thumbGrid.Children.Add(new Image { Source = art, Stretch = Stretch.Uniform });
             else
-                thumb.Child = new TextBlock
+                thumbGrid.Children.Add(new TextBlock
                 {
                     Text = game.Name,
                     FontSize = 24,
@@ -584,7 +699,9 @@ namespace Playdeck
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(16),
-                };
+                });
+            AddUpdateDot(thumbGrid, game);
+            thumb.Child = thumbGrid;
             panel.Children.Add(thumb);
             panel.Children.Add(new Border
             {
@@ -599,51 +716,122 @@ namespace Playdeck
             });
             panel.MouseEnter += (s, e) => HoverSelect(game);
             panel.MouseLeftButtonUp += (s, e) => LaunchGame(game);
-            panel.ContextMenu = GameMenu(game);
+            panel.MouseRightButtonUp += (s, e) =>
+            { SelectGame(game); ShowGameMenu(game, e); e.Handled = true; };
             return panel;
         }
 
-        private ContextMenu GameMenu(GameEntry game)
+        // Right click menu in the same plain style as the drawers.
+        private void ShowGameMenu(GameEntry game, MouseButtonEventArgs e)
         {
-            var menu = new ContextMenu();
-            var play = new MenuItem { Header = "Play" };
-            play.Click += (s, e) => LaunchGame(game);
-            menu.Items.Add(play);
+            _menuGame = game;
+            var pos = e.GetPosition(Root);
+            double x = Math.Min(pos.X, 1920 - 400);
+            double y = Math.Min(pos.Y, 1080 - 560);
+            GameMenuContent.Margin = new Thickness(Math.Max(16, x), Math.Max(16, y), 0, 0);
+            BuildGameMenu(game, false);
+            GameMenuPanel.Visibility = Visibility.Visible;
+            GameMenuPanel.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)));
+            PanelItems().FirstOrDefault()?.Focus();
+        }
 
-            var fav = new MenuItem { Header = game.Favorite ? "Remove from Favorites" : "Favorite" };
-            fav.Click += (s, e) =>
+        private void HideGameMenu()
+        {
+            GameMenuPanel.Visibility = Visibility.Collapsed;
+            _menuGame = null;
+        }
+
+        private Button GameMenuItem(string label, Action click)
+        {
+            var button = new Button
+            {
+                Content = label,
+                Style = (Style)FindResource("SceneMenuButton"),
+                FontSize = 25,
+                Padding = new Thickness(18, 11, 18, 11),
+            };
+            button.Click += (s, e) => click();
+            return button;
+        }
+
+        private void BuildGameMenu(GameEntry game, bool pickRow)
+        {
+            GameMenuContent.Children.Clear();
+            GameMenuContent.Children.Add(new TextBlock
+            {
+                Text = pickRow ? "Add to row" : game.Name,
+                FontSize = 20,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(18, 0, 0, 14),
+            });
+            if (pickRow)
+            {
+                foreach (var row in _data.Rows.Where(r => string.IsNullOrEmpty(r.AutoKind)))
+                {
+                    var captured = row;
+                    bool inside = captured.GameIds.Contains(game.Id);
+                    GameMenuContent.Children.Add(GameMenuItem(
+                        captured.Name + (inside ? "  (in row)" : ""), () =>
+                    {
+                        if (inside) captured.GameIds.Remove(game.Id);
+                        else captured.GameIds.Add(game.Id);
+                        Store.Save(_data);
+                        HideGameMenu();
+                        RenderRail();
+                        RenderExpanded();
+                        ShowToast(inside
+                            ? "Removed from " + captured.Name
+                            : "Added to " + captured.Name);
+                    }));
+                }
+                GameMenuContent.Children.Add(GameMenuItem("Back",
+                    () => { BuildGameMenu(game, false); PanelItems().FirstOrDefault()?.Focus(); }));
+                return;
+            }
+            GameMenuContent.Children.Add(GameMenuItem("Play", () =>
+            { HideGameMenu(); LaunchGame(game); }));
+            GameMenuContent.Children.Add(GameMenuItem(
+                game.Favorite ? "Remove from Favorites" : "Favorite", () =>
             {
                 game.Favorite = !game.Favorite;
                 Store.Save(_data);
+                HideGameMenu();
                 RenderRail();
                 RenderExpanded();
-            };
-            menu.Items.Add(fav);
-
-            var addTo = new MenuItem { Header = "Add to row" };
-            foreach (var row in _data.Rows.Where(r => string.IsNullOrEmpty(r.AutoKind)))
+            }));
+            if (_data.Rows.Any(r => string.IsNullOrEmpty(r.AutoKind)))
+                GameMenuContent.Children.Add(GameMenuItem("Add to row", () =>
+                { BuildGameMenu(game, true); PanelItems().FirstOrDefault()?.Focus(); }));
+            GameMenuContent.Children.Add(GameMenuItem("Hide game", () =>
             {
-                var item = new MenuItem { Header = row.Name };
-                var captured = row;
-                item.Click += (s, e) =>
+                game.Hidden = true;
+                if (_selected == game) _selected = null;
+                Store.Save(_data);
+                HideGameMenu();
+                RenderAll();
+                ShowToast("Hidden. Unhide it in Settings.");
+            }));
+            GameMenuContent.Children.Add(GameMenuItem("Edit game", () =>
+            { HideGameMenu(); ShowEditGame(game); }));
+            string folder = string.IsNullOrEmpty(game.ExePath)
+                ? "" : Path.GetDirectoryName(game.ExePath);
+            if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder))
+                GameMenuContent.Children.Add(GameMenuItem("Open folder", () =>
                 {
-                    if (!captured.GameIds.Contains(game.Id)) captured.GameIds.Add(game.Id);
-                    Store.Save(_data);
-                    RenderRail();
-                    RenderExpanded();
-                    ShowToast("Added to " + captured.Name);
-                };
-                addTo.Items.Add(item);
-            }
-            if (addTo.Items.Count > 0) menu.Items.Add(addTo);
-
-            var edit = new MenuItem { Header = "Edit" };
-            edit.Click += (s, e) => ShowEditGame(game);
-            menu.Items.Add(edit);
-
-            var remove = new MenuItem { Header = "Remove from Playdeck" };
-            remove.Click += async (s, e) =>
+                    HideGameMenu();
+                    try
+                    {
+                        Process.Start(new ProcessStartInfo("explorer.exe",
+                            "\"" + folder + "\"") { UseShellExecute = true });
+                    }
+                    catch { ShowToast("Could not open that folder."); }
+                }));
+            GameMenuContent.Children.Add(GameMenuItem("Remove from library", async () =>
             {
+                HideGameMenu();
                 bool yes = await PromptAsync("Remove " + game.Name + "?",
                     "This only removes it from Playdeck. The game stays installed.",
                     "Remove", "Keep it");
@@ -653,11 +841,179 @@ namespace Playdeck
                 if (_selected == game) _selected = null;
                 Store.Save(_data);
                 RenderAll();
-            };
-            menu.Items.Add(remove);
-            return menu;
+            }));
         }
 
+
+        private static readonly Dictionary<string, string[]> WhatsNewNotes =
+            new Dictionary<string, string[]>
+        {
+            ["0.1.7"] = new[]
+            {
+                "Controller support, full pad navigation",
+                "Continue row with your recently played games",
+                "Right click menu on games, with hide",
+                "Accent colors in Settings",
+                "Dot on Steam games with an update waiting",
+                "Sort games by recent, most played, or A to Z",
+                "Clean up duplicates in the menu",
+                "Vitals corner is on by default",
+                "Opens on your main monitor",
+            },
+        };
+
+        private void MaybeShowWhatsNew()
+        {
+            string current = Updater.CurrentVersion;
+            var st = _data.Settings;
+            if (st.LastSeenVersion == current) return;
+            if (!st.FirstRunDone)
+            {
+                // Fresh install, nothing to catch up on.
+                st.LastSeenVersion = current;
+                Store.Save(_data);
+                return;
+            }
+            WhatsNewVersion.Text = "Playdeck v" + current;
+            WhatsNewLines.Children.Clear();
+            string[] lines = WhatsNewNotes.TryGetValue(current, out var notes)
+                ? notes : new[] { "Small fixes and polish." };
+            foreach (string line in lines)
+                WhatsNewLines.Children.Add(new TextBlock
+                {
+                    Text = line,
+                    FontSize = 26,
+                    Foreground = new SolidColorBrush(
+                        Color.FromRgb(0xC7, 0xD0, 0xD8)),
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(2, 0, 0, 18),
+                });
+            WhatsNewPanel.Visibility = Visibility.Visible;
+            WhatsNewPanel.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(280)));
+            PanelItems().FirstOrDefault()?.Focus();
+        }
+
+        private void HideWhatsNew()
+        {
+            if (WhatsNewPanel.Visibility != Visibility.Visible) return;
+            WhatsNewPanel.Visibility = Visibility.Collapsed;
+            _data.Settings.LastSeenVersion = Updater.CurrentVersion;
+            Store.Save(_data);
+        }
+
+        private void WhatsNewDone_Click(object sender, RoutedEventArgs e) =>
+            HideWhatsNew();
+
+        private List<List<GameEntry>> DuplicateGroups()
+        {
+            var games = _data.Games;
+            var parent = Enumerable.Range(0, games.Count).ToArray();
+            int Find(int i) => parent[i] == i ? i : parent[i] = Find(parent[i]);
+            void Union(int a, int b) { parent[Find(a)] = Find(b); }
+            string Norm(string s) => new string((s ?? "").ToLowerInvariant()
+                .Where(char.IsLetterOrDigit).ToArray());
+            for (int i = 0; i < games.Count; i++)
+                for (int j = i + 1; j < games.Count; j++)
+                {
+                    var a = games[i];
+                    var b = games[j];
+                    bool same =
+                        (!string.IsNullOrEmpty(a.ExePath)
+                            && string.Equals(a.ExePath, b.ExePath,
+                                StringComparison.OrdinalIgnoreCase))
+                        || (a.SteamAppId > 0 && a.SteamAppId == b.SteamAppId)
+                        || (a.RobloxPlaceId > 0
+                            && a.RobloxPlaceId == b.RobloxPlaceId)
+                        || (a.RobloxUniverseId > 0
+                            && a.RobloxUniverseId == b.RobloxUniverseId)
+                        || (a.Kind == b.Kind && Norm(a.Name) != ""
+                            && Norm(a.Name) == Norm(b.Name));
+                    if (same) Union(i, j);
+                }
+            return games.Select((g, i) => (g, root: Find(i)))
+                .GroupBy(x => x.root)
+                .Select(gr => gr.Select(x => x.g).ToList())
+                .Where(gr => gr.Count > 1)
+                .ToList();
+        }
+
+        private async void CleanDuplicates_Click(object sender, RoutedEventArgs e)
+        {
+            ClosePanel(MenuPanel);
+            var groups = DuplicateGroups();
+            if (groups.Count == 0)
+            {
+                ShowToast("No duplicates found.");
+                return;
+            }
+            int extra = groups.Sum(g => g.Count - 1);
+            string names = string.Join("\n",
+                groups.Take(8).Select(g => g[0].Name
+                    + " (" + g.Count + " copies)"));
+            if (groups.Count > 8) names += "\nand more";
+            bool yes = await PromptAsync("Clean up duplicates?",
+                "Found " + extra + " duplicate "
+                + (extra == 1 ? "entry" : "entries") + ":\n\n" + names
+                + "\n\nPlaytime, favorites and rows get merged. "
+                + "Nothing gets uninstalled.",
+                "Merge them", "Cancel");
+            if (!yes) return;
+            foreach (var group in groups)
+            {
+                var keeper = group
+                    .OrderByDescending(g => !string.IsNullOrEmpty(g.ArtCustom))
+                    .ThenByDescending(g => g.Kind == "manual")
+                    .ThenByDescending(g => g.TotalMinutes)
+                    .ThenBy(g => g.AddedUtc)
+                    .First();
+                foreach (var dup in group.Where(g => g != keeper))
+                {
+                    keeper.TotalMinutes += dup.TotalMinutes;
+                    foreach (var kv in dup.MinutesByDay)
+                    {
+                        keeper.MinutesByDay.TryGetValue(kv.Key, out double had);
+                        keeper.MinutesByDay[kv.Key] = had + kv.Value;
+                    }
+                    if (dup.LastPlayedUtc > keeper.LastPlayedUtc)
+                        keeper.LastPlayedUtc = dup.LastPlayedUtc;
+                    keeper.Favorite = keeper.Favorite || dup.Favorite;
+                    keeper.Hidden = keeper.Hidden && dup.Hidden;
+                    if (string.IsNullOrEmpty(keeper.ExePath))
+                        keeper.ExePath = dup.ExePath;
+                    if (string.IsNullOrEmpty(keeper.LaunchArgs))
+                        keeper.LaunchArgs = dup.LaunchArgs;
+                    if (keeper.SteamAppId == 0) keeper.SteamAppId = dup.SteamAppId;
+                    if (keeper.RobloxPlaceId == 0)
+                        keeper.RobloxPlaceId = dup.RobloxPlaceId;
+                    if (keeper.RobloxUniverseId == 0)
+                        keeper.RobloxUniverseId = dup.RobloxUniverseId;
+                    if (string.IsNullOrEmpty(keeper.ArtCustom))
+                        keeper.ArtCustom = dup.ArtCustom;
+                    if (string.IsNullOrEmpty(keeper.ArtWide))
+                        keeper.ArtWide = dup.ArtWide;
+                    if (string.IsNullOrEmpty(keeper.ArtHero))
+                        keeper.ArtHero = dup.ArtHero;
+                    if (string.IsNullOrEmpty(keeper.ArtPortrait))
+                        keeper.ArtPortrait = dup.ArtPortrait;
+                    if (string.IsNullOrEmpty(keeper.CatalogKey))
+                        keeper.CatalogKey = dup.CatalogKey;
+                    foreach (var row in _data.Rows)
+                    {
+                        if (!row.GameIds.Contains(dup.Id)) continue;
+                        row.GameIds.Remove(dup.Id);
+                        if (!row.GameIds.Contains(keeper.Id))
+                            row.GameIds.Add(keeper.Id);
+                    }
+                    if (_selected == dup) _selected = keeper;
+                    _data.Games.Remove(dup);
+                }
+            }
+            Store.Save(_data);
+            RenderAll();
+            ShowToast("Merged " + extra + " duplicate "
+                + (extra == 1 ? "entry." : "entries."));
+        }
 
         private void LaunchGame(GameEntry game)
         {
@@ -718,7 +1074,8 @@ namespace Playdeck
 
         // Keys and controller only move the selection. The strip
         // scrolls on mouse wheel and nothing else.
-        private void MoveSelection(int dir, bool scrollStrip = false)
+        private void MoveSelection(int dir, bool scrollStrip = false,
+            bool ensureVisible = false)
         {
             var ordered = OrderedGames();
             if (ordered.Count == 0) return;
@@ -730,6 +1087,23 @@ namespace Playdeck
                 _stripOffset += dir;
                 RenderCapsules();
             }
+            else if (ensureVisible && !_tiles.ContainsKey(_selected))
+            {
+                _stripOffset = i;
+                RenderCapsules();
+            }
+        }
+
+        private void PageSelection(int dir)
+        {
+            var ordered = OrderedGames();
+            if (ordered.Count == 0) return;
+            int page = Math.Max(1, (int)(1590 / (TileW + 20)));
+            int i = ordered.IndexOf(_selected);
+            i = Math.Clamp(i + dir * page, 0, ordered.Count - 1);
+            _stripOffset = i;
+            SelectGame(ordered[i]);
+            RenderCapsules();
         }
 
         private void Window_MouseWheel(object sender, MouseWheelEventArgs e)
@@ -780,6 +1154,8 @@ namespace Playdeck
             {
                 if (e.Key == Key.Escape)
                 {
+                    HideGameMenu();
+                    HideWhatsNew();
                     ClosePanel(MenuPanel);
                     ClosePanel(FriendsPanel);
                     ClosePanel(SettingsPanel);
@@ -849,7 +1225,7 @@ namespace Playdeck
             {
                 WindowStyle = WindowStyle.None;
                 ResizeMode = ResizeMode.NoResize;
-                WindowState = WindowState.Maximized;
+                OpenOnPrimaryMonitor();
             }
         }
 
@@ -931,7 +1307,11 @@ namespace Playdeck
 
         private List<Button> PanelItems()
         {
-            var content = MenuPanel.Visibility == Visibility.Visible ? MenuContent
+            var content = WhatsNewPanel.Visibility == Visibility.Visible
+                    ? WhatsNewContent
+                : GameMenuPanel.Visibility == Visibility.Visible
+                    ? (StackPanel)GameMenuContent
+                : MenuPanel.Visibility == Visibility.Visible ? MenuContent
                 : SettingsPanel.Visibility == Visibility.Visible ? SettingsContent
                 : FriendsContent;
             var items = new List<Button>();
@@ -964,6 +1344,8 @@ namespace Playdeck
             while (node != null && !(node is Button))
                 node = VisualTreeHelper.GetParent(node);
             if (node is Button) return;
+            HideGameMenu();
+            HideWhatsNew();
             ClosePanel(MenuPanel);
             ClosePanel(FriendsPanel);
             ClosePanel(SettingsPanel);
@@ -1191,6 +1573,7 @@ namespace Playdeck
                     if (AddFoundGame(f)) added++;
                 }
                 Store.Save(_data);
+                _steamUpdates = Scanner.SteamUpdatesPending();
                 CloseDialog(true);
                 RenderAll();
                 ShowToast(added > 0
@@ -1692,7 +2075,7 @@ namespace Playdeck
                 };
                 newRow.Children.Add(add);
                 panel.Children.Add(newRow);
-                panel.Children.Add(DialogButtons(("Done", true, () => CloseDialog(true))));
+                panel.Children.Add(DialogButtons(("Done", true, (Action)(() => CloseDialog(true)))));
             });
         }
 
@@ -1898,7 +2281,7 @@ namespace Playdeck
                 Margin = new Thickness(0, 0, 0, 8),
             };
             row.MouseEnter += (s, e) => row.Background =
-                new SolidColorBrush(Color.FromArgb(0x2E, 0x8B, 0x5C, 0xF6));
+                AccentBrush(0x2E);
             row.MouseLeave += (s, e) => row.Background = Brushes.Transparent;
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
@@ -2004,6 +2387,7 @@ namespace Playdeck
         private void ApplySettings()
         {
             var st = _data.Settings;
+            ApplyAccent();
             UpdateClock();
             BgDim.Opacity = st.BackgroundDim == "Low" ? 0.55 : 1;
             BgDimExtra.Opacity = st.BackgroundDim == "High" ? 0.22 : 0;
@@ -2073,6 +2457,71 @@ namespace Playdeck
             SettingsList.Children.Add(SettingRow("Vitals corner",
                 OnOff(st.ShowVitals),
                 () => { st.ShowVitals = !st.ShowVitals; SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Accent color",
+                st.AccentColor,
+                () => { st.AccentColor = Cycle(st.AccentColor,
+                    "Purple", "Pink", "Blue", "Teal", "Red"); SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Sort games",
+                st.SortOrder,
+                () =>
+                {
+                    st.SortOrder = Cycle(st.SortOrder,
+                        "Recent", "Most played", "A to Z");
+                    _stripOffset = 0;
+                    SaveSettings();
+                    RenderAll();
+                }));
+            int hidden = _data.Games.Count(g => g.Hidden);
+            SettingsList.Children.Add(SettingRow("Hidden games",
+                hidden == 0 ? "None" : hidden.ToString(),
+                () => ShowHiddenGames()));
+        }
+
+        private void ShowHiddenGames()
+        {
+            var hidden = _data.Games.Where(g => g.Hidden)
+                .OrderBy(g => g.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Hidden games"));
+                if (hidden.Count == 0)
+                    panel.Children.Add(DialogBody(
+                        "Nothing is hidden. Right click a game and pick Hide game."));
+                foreach (var game in hidden)
+                {
+                    var row = new Grid { Margin = new Thickness(0, 0, 0, 10) };
+                    row.ColumnDefinitions.Add(new ColumnDefinition
+                        { Width = new GridLength(1, GridUnitType.Star) });
+                    row.ColumnDefinitions.Add(new ColumnDefinition
+                        { Width = GridLength.Auto });
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = game.Name,
+                        FontSize = 18,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                    });
+                    var unhide = new Button
+                    {
+                        Content = "Unhide",
+                        Padding = new Thickness(16, 7, 16, 7),
+                    };
+                    var captured = game;
+                    unhide.Click += (s, e) =>
+                    {
+                        captured.Hidden = false;
+                        Store.Save(_data);
+                        RenderAll();
+                        RenderSettings();
+                        ShowHiddenGames();
+                    };
+                    Grid.SetColumn(unhide, 1);
+                    row.Children.Add(unhide);
+                    panel.Children.Add(row);
+                }
+                panel.Children.Add(DialogButtons(
+                    ("Done", true, (Action)(() => CloseDialog(true)))));
+            });
         }
 
         private Button SettingRow(string label, string value, Action change)
@@ -2094,8 +2543,8 @@ namespace Playdeck
             {
                 Content = grid,
                 Style = (Style)FindResource("SceneMenuButton"),
-                FontSize = 26,
-                Padding = new Thickness(18, 13, 18, 13),
+                FontSize = 25,
+                Padding = new Thickness(18, 10, 18, 10),
             };
             button.Click += (s, e) => change();
             return button;
@@ -2160,10 +2609,174 @@ namespace Playdeck
                 var mem = new MemoryStatus
                     { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
                 uint ram = GlobalMemoryStatusEx(ref mem) ? mem.MemoryLoad : 0;
+                string gpu = GpuUtilization();
                 VitalsText.Text = "CPU " + Math.Round(Math.Clamp(cpu, 0, 100))
-                    + "%   RAM " + ram + "%";
+                    + "%   " + gpu + "   RAM " + ram + "%";
             }
             catch { }
+        }
+
+        // GPU use from the Windows GPU Engine counters, matched to
+        // the discrete card when there is one. Integrated only counts
+        // when the machine has nothing else.
+        private string GpuUtilization()
+        {
+            try
+            {
+                if (!_gpuChecked)
+                {
+                    _gpuChecked = true;
+                    _gpuLuidKey = PickGpuLuidKey();
+                }
+                if (string.IsNullOrEmpty(_gpuLuidKey)) return "GPU --";
+                if ((DateTime.UtcNow - _gpuCountersAt).TotalSeconds > 30)
+                    RefreshGpuCounters();
+                if (_gpuCounters.Count == 0) return "GPU --";
+                var byEngine = new Dictionary<string, double>();
+                foreach (var pair in _gpuCounters)
+                {
+                    double value;
+                    try { value = pair.Value.NextValue(); }
+                    catch { continue; }
+                    string engine = pair.Key.Substring(
+                        pair.Key.LastIndexOf("engtype_", StringComparison.Ordinal));
+                    byEngine.TryGetValue(engine, out double had);
+                    byEngine[engine] = had + value;
+                }
+                if (byEngine.Count == 0) return "GPU --";
+                double busiest = byEngine.Values.Max();
+                return "GPU " + Math.Round(Math.Clamp(busiest, 0, 100)) + "%";
+            }
+            catch { return "GPU --"; }
+        }
+
+        private void RefreshGpuCounters()
+        {
+            _gpuCountersAt = DateTime.UtcNow;
+            try
+            {
+                var category = new PerformanceCounterCategory("GPU Engine");
+                var names = category.GetInstanceNames()
+                    .Where(n => n.IndexOf(_gpuLuidKey,
+                        StringComparison.OrdinalIgnoreCase) >= 0)
+                    .ToList();
+                foreach (string stale in _gpuCounters.Keys
+                    .Where(k => !names.Contains(k)).ToList())
+                {
+                    _gpuCounters[stale].Dispose();
+                    _gpuCounters.Remove(stale);
+                }
+                foreach (string name in names)
+                {
+                    if (_gpuCounters.ContainsKey(name)) continue;
+                    var counter = new PerformanceCounter(
+                        "GPU Engine", "Utilization Percentage", name, true);
+                    counter.NextValue(); // first read primes it
+                    _gpuCounters[name] = counter;
+                }
+            }
+            catch { }
+        }
+
+        [DllImport("dxgi.dll")]
+        private static extern int CreateDXGIFactory1(
+            ref Guid riid, out IntPtr factory);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DxgiAdapterDesc1
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string Description;
+            public uint VendorId;
+            public uint DeviceId;
+            public uint SubSysId;
+            public uint Revision;
+            public UIntPtr DedicatedVideoMemory;
+            public UIntPtr DedicatedSystemMemory;
+            public UIntPtr SharedSystemMemory;
+            public int LuidLow;
+            public int LuidHigh;
+            public uint Flags;
+        }
+
+        [ComImport, Guid("29038f61-3839-4626-91fd-086879011a05"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDxgiAdapter1
+        {
+            // IUnknown is implicit. IDXGIObject, then IDXGIAdapter.
+            void SetPrivateData(ref Guid name, uint size, IntPtr data);
+            void SetPrivateDataInterface(ref Guid name, IntPtr unknown);
+            void GetPrivateData(ref Guid name, ref uint size, IntPtr data);
+            void GetParent(ref Guid riid, out IntPtr parent);
+            [PreserveSig] int EnumOutputs(uint index, out IntPtr output);
+            void GetDesc(IntPtr desc);
+            [PreserveSig] int CheckInterfaceSupport(ref Guid riid, out long version);
+            [PreserveSig] int GetDesc1(out DxgiAdapterDesc1 desc);
+        }
+
+        [ComImport, Guid("770aae78-f26f-4dba-a829-253c83d1b387"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IDxgiFactory1
+        {
+            void SetPrivateData(ref Guid name, uint size, IntPtr data);
+            void SetPrivateDataInterface(ref Guid name, IntPtr unknown);
+            void GetPrivateData(ref Guid name, ref uint size, IntPtr data);
+            void GetParent(ref Guid riid, out IntPtr parent);
+            [PreserveSig] int EnumAdapters(uint index, out IntPtr adapter);
+            void MakeWindowAssociation(IntPtr handle, uint flags);
+            void GetWindowAssociation(out IntPtr handle);
+            void CreateSwapChain(IntPtr device, IntPtr desc, out IntPtr swapChain);
+            void CreateSoftwareAdapter(IntPtr module, out IntPtr adapter);
+            [PreserveSig] int EnumAdapters1(uint index, out IDxgiAdapter1 adapter);
+            [PreserveSig] int IsCurrent();
+        }
+
+        private string PickGpuLuidKey()
+        {
+            IntPtr factoryPtr = IntPtr.Zero;
+            try
+            {
+                var iid = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+                if (CreateDXGIFactory1(ref iid, out factoryPtr) != 0
+                    || factoryPtr == IntPtr.Zero)
+                    return "";
+                var factory = (IDxgiFactory1)Marshal.GetObjectForIUnknown(factoryPtr);
+                DxgiAdapterDesc1? discrete = null;
+                DxgiAdapterDesc1? fallback = null;
+                for (uint i = 0; ; i++)
+                {
+                    if (factory.EnumAdapters1(i, out var adapter) != 0
+                        || adapter == null)
+                        break;
+                    try
+                    {
+                        if (adapter.GetDesc1(out var desc) != 0) continue;
+                        if (desc.VendorId == 0x1414) continue; // basic render
+                        if ((desc.Flags & 2) != 0) continue; // software
+                        ulong vram = desc.DedicatedVideoMemory.ToUInt64();
+                        if (vram >= 512UL * 1024 * 1024)
+                        {
+                            if (discrete == null || vram
+                                > discrete.Value.DedicatedVideoMemory.ToUInt64())
+                                discrete = desc;
+                        }
+                        else if (fallback == null)
+                        {
+                            fallback = desc;
+                        }
+                    }
+                    finally { Marshal.ReleaseComObject(adapter); }
+                }
+                var pick = discrete ?? fallback;
+                if (pick == null) return "";
+                return "luid_0x" + pick.Value.LuidHigh.ToString("X8")
+                    + "_0x" + pick.Value.LuidLow.ToString("X8");
+            }
+            catch { return ""; }
+            finally
+            {
+                if (factoryPtr != IntPtr.Zero) Marshal.Release(factoryPtr);
+            }
         }
 
         private void UpdateMusic(NowPlaying info)
@@ -2236,16 +2849,41 @@ namespace Playdeck
         private static extern int XInputGetState(int userIndex, out XInputState state);
 
         private ushort _lastButtons;
-        private DateTime _lastStickMove = DateTime.MinValue;
+        private string _padDir = "";
+        private DateTime _padDirSince = DateTime.MinValue;
+        private DateTime _padDirLast = DateTime.MinValue;
 
+        private void ActivateButton(Button button)
+        {
+            button?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+
+        private void PadMoveFocus(List<Button> items, int dir)
+        {
+            if (items.Count == 0) return;
+            int i = items.FindIndex(b => b.IsKeyboardFocused);
+            i = i < 0 ? 0 : (i + dir + items.Count) % items.Count;
+            items[i].Focus();
+            items[i].BringIntoView();
+        }
+
+        // Full pad navigation. D-pad and left stick move, A confirms,
+        // B backs out, bumpers page the row, X search, Y friends,
+        // Start menu, Back settings.
         private void StartGamepadPolling()
         {
-            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+            var timer = new DispatcherTimer
+                { Interval = TimeSpan.FromMilliseconds(50) };
             timer.Tick += (s, e) =>
             {
                 try
                 {
-                    if (XInputGetState(0, out var state) != 0) return;
+                    if (XInputGetState(0, out var state) != 0)
+                    {
+                        _lastButtons = 0;
+                        _padDir = "";
+                        return;
+                    }
                     ushort buttons = state.Gamepad.Buttons;
                     ushort pressed = (ushort)(buttons & ~_lastButtons);
                     _lastButtons = buttons;
@@ -2254,25 +2892,115 @@ namespace Playdeck
                         if (pressed != 0) EndIntro();
                         return;
                     }
-                    if (DialogOverlay.Visibility == Visibility.Visible) return;
-                    const ushort DpadLeft = 0x0004, DpadRight = 0x0008;
-                    const ushort A = 0x1000, B = 0x2000, Start = 0x0010;
-                    if ((pressed & DpadLeft) != 0) MoveSelection(-1);
-                    else if ((pressed & DpadRight) != 0) MoveSelection(1);
-                    else if ((pressed & A) != 0 && _selected != null) LaunchGame(_selected);
-                    else if ((pressed & B) != 0)
-                    {
-                        MenuPanel.Visibility = Visibility.Collapsed;
-                        FriendsPanel.Visibility = Visibility.Collapsed;
-                    }
-                    else if ((pressed & Start) != 0) TogglePanel(MenuPanel);
+                    const ushort Up = 0x0001, Down = 0x0002;
+                    const ushort Left = 0x0004, Right = 0x0008;
+                    const ushort Start = 0x0010, Back = 0x0020;
+                    const ushort LB = 0x0100, RB = 0x0200;
+                    const ushort A = 0x1000, B = 0x2000;
+                    const ushort X = 0x4000, Y = 0x8000;
 
-                    short stickX = state.Gamepad.ThumbLX;
-                    if (Math.Abs((int)stickX) > 16000
-                        && (DateTime.UtcNow - _lastStickMove).TotalMilliseconds > 320)
+                    // Direction with hold-to-repeat.
+                    string dir = "";
+                    if ((buttons & Left) != 0 || state.Gamepad.ThumbLX < -16000)
+                        dir = "left";
+                    else if ((buttons & Right) != 0 || state.Gamepad.ThumbLX > 16000)
+                        dir = "right";
+                    else if ((buttons & Up) != 0 || state.Gamepad.ThumbLY > 16000)
+                        dir = "up";
+                    else if ((buttons & Down) != 0 || state.Gamepad.ThumbLY < -16000)
+                        dir = "down";
+                    bool dirStep = false;
+                    if (dir != _padDir)
                     {
-                        _lastStickMove = DateTime.UtcNow;
-                        MoveSelection(stickX > 0 ? 1 : -1);
+                        _padDir = dir;
+                        _padDirSince = DateTime.UtcNow;
+                        _padDirLast = DateTime.UtcNow;
+                        dirStep = dir != "";
+                    }
+                    else if (dir != ""
+                        && (DateTime.UtcNow - _padDirSince).TotalMilliseconds > 400
+                        && (DateTime.UtcNow - _padDirLast).TotalMilliseconds > 160)
+                    {
+                        _padDirLast = DateTime.UtcNow;
+                        dirStep = true;
+                    }
+
+                    if (DialogOverlay.Visibility == Visibility.Visible)
+                    {
+                        var items = new List<Button>();
+                        CollectButtons(DialogContent, items);
+                        items = items.Where(b => b.IsEnabled
+                            && b.Visibility == Visibility.Visible).ToList();
+                        if (dirStep)
+                            PadMoveFocus(items,
+                                dir == "down" || dir == "right" ? 1 : -1);
+                        else if ((pressed & A) != 0)
+                            ActivateButton(
+                                items.FirstOrDefault(b => b.IsKeyboardFocused)
+                                ?? items.LastOrDefault());
+                        else if ((pressed & B) != 0)
+                            CloseDialog(false);
+                        return;
+                    }
+
+                    if ((pressed & Start) != 0)
+                    {
+                        HideGameMenu();
+                        TogglePanel(MenuPanel);
+                        return;
+                    }
+                    if ((pressed & Back) != 0)
+                    {
+                        HideGameMenu();
+                        RenderSettings();
+                        TogglePanel(SettingsPanel);
+                        return;
+                    }
+                    if ((pressed & Y) != 0)
+                    {
+                        HideGameMenu();
+                        TogglePanel(FriendsPanel);
+                        return;
+                    }
+
+                    if (PanelOpen)
+                    {
+                        var items = PanelItems();
+                        if (dirStep && (dir == "up" || dir == "down"))
+                            PadMoveFocus(items, dir == "down" ? 1 : -1);
+                        else if ((pressed & A) != 0)
+                            ActivateButton(
+                                items.FirstOrDefault(b => b.IsKeyboardFocused)
+                                ?? items.FirstOrDefault());
+                        else if ((pressed & B) != 0)
+                        {
+                            HideGameMenu();
+                            HideWhatsNew();
+                            ClosePanel(MenuPanel);
+                            ClosePanel(FriendsPanel);
+                            ClosePanel(SettingsPanel);
+                        }
+                        return;
+                    }
+
+                    if ((pressed & X) != 0)
+                    {
+                        ToggleSearch(!_searchOpen);
+                        if (_searchOpen) SearchBox.Focus();
+                        return;
+                    }
+                    if (dirStep && dir == "left")
+                        MoveSelection(-1, ensureVisible: true);
+                    else if (dirStep && dir == "right")
+                        MoveSelection(1, ensureVisible: true);
+                    else if ((pressed & LB) != 0) PageSelection(-1);
+                    else if ((pressed & RB) != 0) PageSelection(1);
+                    else if ((pressed & A) != 0 && _selected != null)
+                        LaunchGame(_selected);
+                    else if ((pressed & B) != 0 && _searchOpen)
+                    {
+                        ToggleSearch(false);
+                        Focus();
                     }
                 }
                 catch { }

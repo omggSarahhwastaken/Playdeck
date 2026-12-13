@@ -7,6 +7,9 @@
         KeyDown="Window_KeyDown" PreviewKeyDown="Window_PreviewKeyDown"
         MouseWheel="Window_MouseWheel">
     <Window.Resources>
+        <SolidColorBrush x:Key="AccentBrush" Color="#8B5CF6"/>
+        <SolidColorBrush x:Key="AccentSoftBrush" Color="#2E8B5CF6"/>
+        <SolidColorBrush x:Key="AccentPressedBrush" Color="#4D8B5CF6"/>
         <!-- plain text menu row, no button box -->
         <Style x:Key="SceneMenuButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
@@ -23,24 +26,24 @@
                             <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                     CornerRadius="8"/>
                             <Border x:Name="Bar" Width="4" HorizontalAlignment="Left"
-                                    Background="#8B5CF6" CornerRadius="2" Opacity="0"/>
+                                    Background="{DynamicResource AccentBrush}" CornerRadius="2" Opacity="0"/>
                             <ContentPresenter Margin="{TemplateBinding Padding}"
                                               HorizontalAlignment="Left"
                                               VerticalAlignment="Center"/>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2E8B5CF6"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
                                 <Setter TargetName="Bar" Property="Opacity" Value="1"/>
                                 <Setter Property="Foreground" Value="White"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#2E8B5CF6"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
                                 <Setter TargetName="Bar" Property="Opacity" Value="1"/>
                                 <Setter Property="Foreground" Value="White"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Bd" Property="Background" Value="#4D8B5CF6"/>
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentPressedBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -97,7 +100,7 @@
                                 HorizontalAlignment="Left" VerticalAlignment="Bottom"/>
                         <Border Background="White" CornerRadius="7" Width="26" Height="15"
                                 HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="17,0,0,0"/>
-                        <Border x:Name="FriendsBadge" Background="#5BA32B" CornerRadius="9"
+                        <Border x:Name="FriendsBadge" Background="{DynamicResource AccentBrush}" CornerRadius="9"
                                 HorizontalAlignment="Right" VerticalAlignment="Top"
                                 Margin="0,-8,-6,0" Padding="6,0" Visibility="Collapsed">
                             <TextBlock x:Name="FriendsBadgeText" Text="0" FontSize="12"
@@ -221,9 +224,9 @@
                     <Rectangle.Fill>
                         <LinearGradientBrush StartPoint="1,0" EndPoint="0,0">
                             <GradientStop Color="#F50A0E13" Offset="0"/>
-                            <GradientStop Color="#E60A0E13" Offset="0.34"/>
-                            <GradientStop Color="#A60A0E13" Offset="0.58"/>
-                            <GradientStop Color="#400A0E13" Offset="0.82"/>
+                            <GradientStop Color="#F20A0E13" Offset="0.34"/>
+                            <GradientStop Color="#D90A0E13" Offset="0.58"/>
+                            <GradientStop Color="#8C0A0E13" Offset="0.82"/>
                             <GradientStop Color="#140A0E13" Offset="1"/>
                         </LinearGradientBrush>
                     </Rectangle.Fill>
@@ -280,6 +283,8 @@
                             Click="AddRoblox_Click"/>
                     <Button Content="Edit rows" Style="{StaticResource SceneMenuButton}"
                             Click="EditRows_Click"/>
+                    <Button Content="Clean up duplicates" Style="{StaticResource SceneMenuButton}"
+                            Click="CleanDuplicates_Click"/>
                     <Button x:Name="MenuRobloxButton" Content="Log in with Roblox"
                             Style="{StaticResource SceneMenuButton}" Click="RobloxLogin_Click"/>
                     <Button x:Name="MenuWatchbloxButton" Content="Use Watchblox login"
@@ -309,9 +314,9 @@
                     <Rectangle.Fill>
                         <LinearGradientBrush StartPoint="1,0" EndPoint="0,0">
                             <GradientStop Color="#F50A0E13" Offset="0"/>
-                            <GradientStop Color="#E60A0E13" Offset="0.34"/>
-                            <GradientStop Color="#A60A0E13" Offset="0.58"/>
-                            <GradientStop Color="#400A0E13" Offset="0.82"/>
+                            <GradientStop Color="#F20A0E13" Offset="0.34"/>
+                            <GradientStop Color="#D90A0E13" Offset="0.58"/>
+                            <GradientStop Color="#8C0A0E13" Offset="0.82"/>
                             <GradientStop Color="#140A0E13" Offset="1"/>
                         </LinearGradientBrush>
                     </Rectangle.Fill>
@@ -323,11 +328,48 @@
                         <TranslateTransform/>
                     </StackPanel.RenderTransform>
                     <TextBlock Text="Settings" FontSize="42" FontWeight="Bold"/>
-                    <StackPanel x:Name="SettingsList" Margin="0,34,0,0"/>
+                    <ScrollViewer MaxHeight="740" VerticalScrollBarVisibility="Auto">
+                        <StackPanel x:Name="SettingsList" Margin="0,34,0,0"/>
+                    </ScrollViewer>
                     <Button Content="Back" Style="{StaticResource SceneMenuButton}"
                             FontSize="26" Padding="18,14" Margin="0,22,0,0"
                             Click="SettingsBack_Click"/>
                 </StackPanel>
+            </Grid>
+
+            <!-- whats new, drawer from the left -->
+            <Grid x:Name="WhatsNewPanel" Visibility="Collapsed" Opacity="0"
+                  MouseDown="Overlay_MouseDown">
+                <Rectangle>
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                            <GradientStop Color="#F50A0E13" Offset="0"/>
+                            <GradientStop Color="#F20A0E13" Offset="0.34"/>
+                            <GradientStop Color="#D90A0E13" Offset="0.58"/>
+                            <GradientStop Color="#8C0A0E13" Offset="0.82"/>
+                            <GradientStop Color="#140A0E13" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+                <StackPanel x:Name="WhatsNewContent" Width="620"
+                            HorizontalAlignment="Left" VerticalAlignment="Top"
+                            Margin="64,84,0,0">
+                    <TextBlock Text="What's new" FontSize="42" FontWeight="Bold"/>
+                    <TextBlock x:Name="WhatsNewVersion" FontSize="17"
+                               Foreground="#9AA4AE" Margin="2,8,0,34"/>
+                    <StackPanel x:Name="WhatsNewLines"/>
+                    <Button Content="Got it" Style="{StaticResource SceneMenuButton}"
+                            FontSize="26" Padding="18,14" Margin="0,30,0,0"
+                            Click="WhatsNewDone_Click"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- game menu, plain rows over a dim fade -->
+            <Grid x:Name="GameMenuPanel" Visibility="Collapsed" Opacity="0"
+                  MouseDown="Overlay_MouseDown">
+                <Rectangle Fill="#660A0E13"/>
+                <StackPanel x:Name="GameMenuContent" Width="380"
+                            HorizontalAlignment="Left" VerticalAlignment="Top"/>
             </Grid>
 
             <!-- dialog overlay -->
