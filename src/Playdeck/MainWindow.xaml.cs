@@ -1406,6 +1406,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.9"] = new[]
+            {
+                "Music player back in the bottom left.",
+            },
             ["0.2.8"] = new[]
             {
                 "Equalizer bars move to the real music now",
