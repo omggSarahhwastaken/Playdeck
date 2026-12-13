@@ -18,6 +18,10 @@ namespace Playdeck
         {
             InitializeComponent();
             Loaded += async (s, e) => await InitAsync();
+            Closed += (s, e) =>
+            {
+                try { Browser.Dispose(); } catch { }
+            };
         }
 
         private async Task InitAsync()

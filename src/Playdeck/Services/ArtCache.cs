@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
@@ -42,35 +43,89 @@ namespace Playdeck.Services
             catch { return ""; }
         }
 
-        public static BitmapImage Load(string fileName)
+        // Small in-memory cache so scrolling does not re-decode the
+        // same art over and over. Bounded, oldest entries drop out.
+        // Art on disk stays the source of truth.
+        private static readonly Dictionary<string, BitmapImage> Cache =
+            new Dictionary<string, BitmapImage>();
+        private static readonly LinkedList<string> CacheOrder =
+            new LinkedList<string>();
+        private const int CacheLimit = 48;
+
+        public static void Clear()
         {
-            if (string.IsNullOrEmpty(fileName)) return null;
-            try
-            {
-                string path = Path.Combine(Store.ArtDir, fileName);
-                if (!File.Exists(path)) return null;
-                var bmp = new BitmapImage();
-                bmp.BeginInit();
-                bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.UriSource = new Uri(path);
-                bmp.EndInit();
-                bmp.Freeze();
-                return bmp;
-            }
-            catch { return null; }
+            Cache.Clear();
+            CacheOrder.Clear();
         }
 
-        public static BitmapImage LoadPath(string path)
+        // Decode at display size, never below it. The canvas is
+        // 1920 wide and scaled to the screen, so a slot that takes
+        // N canvas pixels needs N times the screen scale in real
+        // pixels. Bigger source files get capped there, smaller
+        // ones decode at their natural size. No quality loss.
+        private static int DecodeWidthFor(string slot)
         {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            double scale = 1;
             try
             {
+                var window = System.Windows.Application.Current?.MainWindow;
+                double dpi = window != null
+                    ? System.Windows.Media.VisualTreeHelper.GetDpi(window).DpiScaleX
+                    : 1;
+                scale = System.Windows.SystemParameters.PrimaryScreenWidth
+                    * dpi / 1920.0;
+            }
+            catch { }
+            if (scale < 1) scale = 1;
+            double canvasPx = slot == "hero" ? 1920 : 680;
+            return (int)Math.Ceiling(canvasPx * scale);
+        }
+
+        public static BitmapImage Load(string fileName, int decodeWidth = 0)
+        {
+            if (string.IsNullOrEmpty(fileName)) return null;
+            string path = Path.Combine(Store.ArtDir, fileName);
+            return LoadPath(path, decodeWidth);
+        }
+
+        public static BitmapImage LoadPath(string path, int decodeWidth = 0)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
+            string key = path + "|" + decodeWidth;
+            if (Cache.TryGetValue(key, out var cached))
+            {
+                CacheOrder.Remove(key);
+                CacheOrder.AddLast(key);
+                return cached;
+            }
+            try
+            {
+                var uri = new Uri(path);
+                int width = decodeWidth;
+                if (width > 0)
+                {
+                    // Never decode wider than the file really is.
+                    var decoder = BitmapDecoder.Create(uri,
+                        BitmapCreateOptions.DelayCreation,
+                        BitmapCacheOption.None);
+                    if (decoder.Frames.Count > 0)
+                        width = Math.Min(width, decoder.Frames[0].PixelWidth);
+                }
                 var bmp = new BitmapImage();
                 bmp.BeginInit();
                 bmp.CacheOption = BitmapCacheOption.OnLoad;
-                bmp.UriSource = new Uri(path);
+                if (width > 0) bmp.DecodePixelWidth = width;
+                bmp.UriSource = uri;
                 bmp.EndInit();
                 bmp.Freeze();
+                Cache[key] = bmp;
+                CacheOrder.AddLast(key);
+                while (Cache.Count > CacheLimit)
+                {
+                    string old = CacheOrder.First.Value;
+                    CacheOrder.RemoveFirst();
+                    Cache.Remove(old);
+                }
                 return bmp;
             }
             catch { return null; }
@@ -80,10 +135,12 @@ namespace Playdeck.Services
         public static BitmapImage For(GameEntry game, string slot)
         {
             if (game == null) return null;
+            int width = DecodeWidthFor(slot);
             string first = slot == "portrait" ? game.ArtPortrait
                 : slot == "hero" ? game.ArtHero : game.ArtWide;
-            var img = Load(first) ?? Load(game.ArtCustom) ?? Load(game.ArtWide)
-                ?? Load(game.ArtPortrait) ?? Load(game.ArtHero);
+            var img = Load(first, width) ?? Load(game.ArtCustom, width)
+                ?? Load(game.ArtWide, width) ?? Load(game.ArtPortrait, width)
+                ?? Load(game.ArtHero, width);
             return img;
         }
 

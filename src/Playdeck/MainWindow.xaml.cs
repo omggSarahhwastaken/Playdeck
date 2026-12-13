@@ -56,6 +56,13 @@ namespace Playdeck
         private readonly DispatcherTimer _panTimer = new DispatcherTimer();
         private double _panTargetX, _panTargetY;
         private BitmapSource _blurSource;
+        private DispatcherTimer _clockTimer;
+        private DispatcherTimer _mediaTimer;
+        private DispatcherTimer _padTimer;
+        private bool _artReleased;
+        private bool _vitalsWired;
+        private System.Windows.Forms.NotifyIcon _tray;
+        private DateTime _lastTrim = DateTime.MinValue;
 
         public MainWindow()
         {
@@ -75,6 +82,23 @@ namespace Playdeck
             _friendsTimer.Interval = TimeSpan.FromMinutes(2);
             _friendsTimer.Tick += async (s, e) => await RefreshFriendsAsync();
             Loaded += async (s, e) => await InitAsync();
+            Deactivated += (s, e) => GoIdle();
+            Activated += (s, e) => WakeUp();
+            StateChanged += (s, e) =>
+            {
+                if (WindowState == WindowState.Minimized) MinimizeToTray();
+                else WakeUp();
+            };
+            SetupTray();
+            Closed += (s, e) =>
+            {
+                if (_tray != null)
+                {
+                    _tray.Visible = false;
+                    _tray.Dispose();
+                    _tray = null;
+                }
+            };
         }
 
         // Always open fullscreen on the main monitor, wherever the
@@ -112,19 +136,19 @@ namespace Playdeck
         private async Task InitAsync()
         {
             UpdateClock();
-            var clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-            clock.Tick += (s, e) => UpdateClock();
-            clock.Start();
+            _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            _clockTimer.Tick += (s, e) => UpdateClock();
+            _clockTimer.Start();
 
             _media.Changed += info => Dispatcher.Invoke(() => UpdateMusic(info));
             _ = _media.StartAsync();
-            var mediaTick = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-            mediaTick.Tick += async (s2, e2) =>
+            _mediaTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+            _mediaTimer.Tick += async (s2, e2) =>
             {
                 if (MusicPanel.Visibility == Visibility.Visible)
                     await _media.RefreshAsync();
             };
-            mediaTick.Start();
+            _mediaTimer.Start();
             StartGamepadPolling();
 
             _tracker = new PlaytimeTracker(() => _data.Games, () =>
@@ -547,8 +571,14 @@ namespace Playdeck
             show.Source = source;
             show.BeginAnimation(OpacityProperty,
                 new DoubleAnimation(show.Opacity, 1, TimeSpan.FromSeconds(0.5)));
-            hide.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(hide.Opacity, 0, TimeSpan.FromSeconds(0.5)));
+            var fadeOut = new DoubleAnimation(hide.Opacity, 0,
+                TimeSpan.FromSeconds(0.5));
+            fadeOut.Completed += (s, e) =>
+            {
+                // Only the visible hero stays in memory.
+                if (hide.Opacity < 0.05) hide.Source = null;
+            };
+            hide.BeginAnimation(OpacityProperty, fadeOut);
             var zoom = new DoubleAnimation(1.03, 1.09, TimeSpan.FromSeconds(20))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
@@ -622,9 +652,143 @@ namespace Playdeck
             fade.Completed += (s, e) =>
             {
                 if (BgBlur.Opacity < 0.05)
+                {
                     BgBlur.Visibility = Visibility.Collapsed;
+                    BgBlur.Source = null;
+                    _blurSource = null;
+                }
             };
             BgBlur.BeginAnimation(OpacityProperty, fade);
+        }
+
+        // Playdeck sits in the background while a game runs, so it
+        // should hold as little as possible then. Unfocused: timers
+        // and animations stop, working set gets trimmed. Minimized:
+        // all art is released too and reloads from the disk cache
+        // when the window comes back. Playtime tracking keeps
+        // running either way.
+        private void GoIdle()
+        {
+            _panTimer.Stop();
+            _clockTimer?.Stop();
+            _mediaTimer?.Stop();
+            _padTimer?.Stop();
+            _vitalsTimer.Stop();
+            _friendsTimer.Stop();
+            _bgZoom.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _bgZoom.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            TrimWorkingSet();
+        }
+
+        private void ReleaseArt()
+        {
+            GoIdle();
+            if (_artReleased) return;
+            _artReleased = true;
+            BgA.Source = null;
+            BgB.Source = null;
+            BgBlur.Source = null;
+            _blurSource = null;
+            MusicArt.Source = null;
+            CapsuleStrip.Children.Clear();
+            ExpandedCards.Children.Clear();
+            RailPanel.Children.Clear();
+            _tiles.Clear();
+            _cards.Clear();
+            ArtCache.Clear();
+            TrimWorkingSet();
+        }
+
+        private void WakeUp()
+        {
+            if (WindowState == WindowState.Minimized) return;
+            _clockTimer?.Start();
+            _mediaTimer?.Start();
+            _padTimer?.Start();
+            if (_data.Settings.ShowVitals) _vitalsTimer.Start();
+            if (_roblox.IsLoggedIn) _friendsTimer.Start();
+            UpdateClock();
+            if (_artReleased)
+            {
+                _artReleased = false;
+                RenderAll();
+            }
+        }
+
+        private void SetupTray()
+        {
+            try
+            {
+                var menu = new System.Windows.Forms.ContextMenuStrip();
+                menu.Items.Add("Open Playdeck", null,
+                    (s, e) => RestoreFromTray());
+                menu.Items.Add("Exit", null, (s, e) => Close());
+                System.Drawing.Icon icon = null;
+                try
+                {
+                    icon = System.Drawing.Icon.ExtractAssociatedIcon(
+                        Environment.ProcessPath);
+                }
+                catch { }
+                _tray = new System.Windows.Forms.NotifyIcon
+                {
+                    Icon = icon ?? System.Drawing.SystemIcons.Application,
+                    Text = "Playdeck",
+                    ContextMenuStrip = menu,
+                    Visible = false,
+                };
+                _tray.MouseClick += (s, e) =>
+                {
+                    if (e.Button == System.Windows.Forms.MouseButtons.Left)
+                        RestoreFromTray();
+                };
+                _tray.MouseDoubleClick += (s, e) => RestoreFromTray();
+            }
+            catch { _tray = null; }
+        }
+
+        private void MinimizeToTray()
+        {
+            ReleaseArt();
+            if (_tray == null) return;
+            _tray.Visible = true;
+            ShowInTaskbar = false;
+            Hide();
+        }
+
+        private void MinimizeToTray_Click(object sender, RoutedEventArgs e)
+        {
+            MenuPanel.Visibility = Visibility.Collapsed;
+            WindowState = WindowState.Minimized;
+        }
+
+        public void RestoreFromTray()
+        {
+            if (_tray != null) _tray.Visible = false;
+            ShowInTaskbar = true;
+            Show();
+            OpenOnPrimaryMonitor();
+            Activate();
+            WakeUp();
+        }
+
+        [DllImport("psapi.dll")]
+        private static extern bool EmptyWorkingSet(IntPtr process);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        private void TrimWorkingSet()
+        {
+            if (DateTime.UtcNow - _lastTrim < TimeSpan.FromSeconds(5)) return;
+            _lastTrim = DateTime.UtcNow;
+            try
+            {
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, true);
+                GC.WaitForPendingFinalizers();
+                EmptyWorkingSet(GetCurrentProcess());
+            }
+            catch { }
         }
 
         private void UpdateMeta(GameEntry game)
@@ -1051,9 +1215,13 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.4"] = new[]
+            {
+                "bug fixes and optimization",
+            },
             ["0.2.3"] = new[]
             {
-                "bug fixes",
+                "bug fixes and optimization",
             },
             ["0.2.2"] = new[]
             {
@@ -2934,12 +3102,16 @@ namespace Playdeck
             }
             VitalsText.Visibility = st.ShowVitals
                 ? Visibility.Visible : Visibility.Collapsed;
-            if (st.ShowVitals && !_vitalsTimer.IsEnabled)
+            if (st.ShowVitals)
             {
-                _vitalsTimer.Interval = TimeSpan.FromSeconds(2);
-                _vitalsTimer.Tick += (s, e) => UpdateVitals();
+                if (!_vitalsWired)
+                {
+                    _vitalsWired = true;
+                    _vitalsTimer.Interval = TimeSpan.FromSeconds(2);
+                    _vitalsTimer.Tick += (s, e) => UpdateVitals();
+                }
                 UpdateVitals();
-                _vitalsTimer.Start();
+                if (IsActive) _vitalsTimer.Start();
             }
             if (!st.ShowVitals) _vitalsTimer.Stop();
         }
@@ -3480,9 +3652,9 @@ namespace Playdeck
         // Start menu, Back settings.
         private void StartGamepadPolling()
         {
-            var timer = new DispatcherTimer
+            _padTimer = new DispatcherTimer
                 { Interval = TimeSpan.FromMilliseconds(50) };
-            timer.Tick += (s, e) =>
+            _padTimer.Tick += (s, e) =>
             {
                 try
                 {
@@ -3613,7 +3785,7 @@ namespace Playdeck
                 }
                 catch { }
             };
-            timer.Start();
+            _padTimer.Start();
         }
     }
 }

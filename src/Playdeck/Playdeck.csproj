@@ -9,12 +9,16 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Playdeck</AssemblyName>
     <RootNamespace>Playdeck</RootNamespace>
-    <Version>0.2.3</Version>
+    <Version>0.2.4</Version>
     <Product>Playdeck</Product>
     <Description>Playdeck - game launcher</Description>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="7" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />

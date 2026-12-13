@@ -317,6 +317,8 @@
                             Visibility="Collapsed"/>
                     <Button Content="Check for updates" Style="{StaticResource SceneMenuButton}"
                             Click="CheckUpdates_Click"/>
+                    <Button Content="Minimize to tray" Style="{StaticResource SceneMenuButton}"
+                            Click="MinimizeToTray_Click"/>
                     <Button Content="Exit Playdeck" Style="{StaticResource SceneMenuButton}"
                             Margin="0,22,0,0" Click="Exit_Click"/>
                 </StackPanel>
