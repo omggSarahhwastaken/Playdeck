@@ -72,6 +72,7 @@ namespace Playdeck.Models
         public bool IntroOnLaunch { get; set; } = true;
         public bool CheckUpdatesOnLaunch { get; set; } = true;
         public bool ShowMusic { get; set; } = true;
+        public bool ShowLyrics { get; set; } = true;
         public bool ShowRail { get; set; } = true;
         public bool Clock24 { get; set; }
         public string BackgroundDim { get; set; } = "Medium";

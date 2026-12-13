@@ -127,7 +127,7 @@
             </StackPanel>
 
             <!-- game row -->
-            <Grid x:Name="TileRow" Margin="346,200,0,0" Height="440"
+            <Grid x:Name="TileRow" Margin="346,110,0,0" Height="440"
                   VerticalAlignment="Top" HorizontalAlignment="Left" Width="1590"
                   ClipToBounds="False">
                 <StackPanel x:Name="CapsuleStrip" Orientation="Horizontal"
@@ -135,7 +135,7 @@
             </Grid>
 
             <!-- name and playtime -->
-            <StackPanel x:Name="MetaPanel" Margin="346,628,0,0"
+            <StackPanel x:Name="MetaPanel" Margin="346,538,0,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top">
                 <TextBlock x:Name="HeroName" FontSize="54" FontWeight="Bold">
                     <TextBlock.Effect>
@@ -181,7 +181,7 @@
                         HorizontalAlignment="Left" VerticalAlignment="Top"/>
 
             <!-- expanded row -->
-            <StackPanel x:Name="ExpandedPanel" Margin="346,664,40,0"
+            <StackPanel x:Name="ExpandedPanel" Margin="346,614,40,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Visibility="Collapsed" ClipToBounds="False">
                 <TextBlock x:Name="ExpandedLabel" FontSize="24" FontWeight="SemiBold"
@@ -322,6 +322,28 @@
                     </Grid>
                 </Grid>
             </Border>
+
+            <!-- synced lyrics, right of the music player -->
+            <StackPanel x:Name="LyricsPanel" Margin="316,912,0,0" Width="1180"
+                        HorizontalAlignment="Left" VerticalAlignment="Top"
+                        Visibility="Collapsed">
+                <TextBlock x:Name="LyricCurrent" FontSize="30" FontWeight="SemiBold"
+                           TextWrapping="Wrap" MaxHeight="76"
+                           TextTrimming="CharacterEllipsis">
+                    <TextBlock.Effect>
+                        <DropShadowEffect BlurRadius="14" ShadowDepth="2"
+                                          Opacity="0.75" Color="Black"/>
+                    </TextBlock.Effect>
+                </TextBlock>
+                <TextBlock x:Name="LyricNext" FontSize="22" Foreground="#9AA4AE"
+                           TextWrapping="Wrap" MaxHeight="56" Margin="0,6,0,0"
+                           TextTrimming="CharacterEllipsis">
+                    <TextBlock.Effect>
+                        <DropShadowEffect BlurRadius="12" ShadowDepth="2"
+                                          Opacity="0.7" Color="Black"/>
+                    </TextBlock.Effect>
+                </TextBlock>
+            </StackPanel>
 
             <!-- empty state -->
             <StackPanel x:Name="EmptyPanel" HorizontalAlignment="Center"

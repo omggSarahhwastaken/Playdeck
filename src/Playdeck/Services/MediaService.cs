@@ -9,6 +9,7 @@ namespace Playdeck.Services
     {
         public string Title = "";
         public string Artist = "";
+        public string Album = "";
         public byte[] Thumbnail;
         public bool IsPlaying;
         public double PositionSeconds;
@@ -87,6 +88,7 @@ namespace Playdeck.Services
                     SourceAppId = _session.SourceAppUserModelId ?? "",
                     Title = props.Title ?? "",
                     Artist = props.Artist ?? "",
+                    Album = props.AlbumTitle ?? "",
                 };
                 var playback = _session.GetPlaybackInfo();
                 info.CanSeek = playback != null && playback.Controls != null

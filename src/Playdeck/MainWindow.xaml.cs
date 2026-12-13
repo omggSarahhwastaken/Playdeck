@@ -69,6 +69,13 @@ namespace Playdeck
         private CancellationTokenSource _infoCts;
         private List<RobloxFriend> _friends = new List<RobloxFriend>();
         private string _musicKey = "";
+        private List<LyricLine> _lyrics = new List<LyricLine>();
+        private string _lyricsKey = "";
+        private int _lyricIndex = -2;
+        private double _musicPosition;
+        private DateTime _musicPositionAt = DateTime.UtcNow;
+        private bool _musicPlaying;
+        private DispatcherTimer _lyricsTimer;
         private double _musicDuration;
         private bool _musicCanSeek;
         private readonly AudioEq _eq = new AudioEq();
@@ -188,6 +195,10 @@ namespace Playdeck
                     await _media.RefreshAsync();
             };
             _mediaTimer.Start();
+            _lyricsTimer = new DispatcherTimer
+                { Interval = TimeSpan.FromMilliseconds(250) };
+            _lyricsTimer.Tick += (s3, e3) => UpdateLyrics();
+            _lyricsTimer.Start();
             StartGamepadPolling();
 
             _tracker = new PlaytimeTracker(() => _data.Games, () =>
@@ -729,6 +740,7 @@ namespace Playdeck
             _panTimer.Stop();
             _clockTimer?.Stop();
             _mediaTimer?.Stop();
+            _lyricsTimer?.Stop();
             _padTimer?.Stop();
             _vitalsTimer.Stop();
             _friendsTimer.Stop();
@@ -764,6 +776,7 @@ namespace Playdeck
             if (WindowState == WindowState.Minimized) return;
             _clockTimer?.Start();
             _mediaTimer?.Start();
+            _lyricsTimer?.Start();
             _padTimer?.Start();
             if (_data.Settings.ShowVitals) _vitalsTimer.Start();
             if (_roblox.IsLoggedIn) _friendsTimer.Start();
@@ -1139,15 +1152,17 @@ namespace Playdeck
         // original spots. Expanded shifts the tile row and name up so
         // the row label, cards and empty message all clear the name and
         // playtime line instead of landing on top of them.
-        // Expanded, in canvas pixels: grown large tile 157 to 515,
-        // name 540 to 604, playtime 612 to 636, row label 664 to 693,
-        // cards 715 to 981 (grown card 691 to 1005), vitals start
-        // around 1042. Nothing overlaps.
+        // Collapsed: tile row 110, name 538. Expanded, in canvas
+        // pixels: grown large tile 101 to 459, name 490 to 554,
+        // playtime 562 to 586, row label 614 to 643, cards 665 to
+        // 931 (grown card 641 to 955), music 908 to 1056 at left,
+        // vitals start around 1042. Nothing overlaps.
         private void LayoutScene(bool expanded)
         {
-            MoveTo(TileRow, new Thickness(346, expanded ? 116 : 200, 0, 0));
-            MoveTo(MetaPanel, new Thickness(346, expanded ? 540 : 628, 0, 0));
-            MoveTo(ExpandedPanel, new Thickness(346, 664, 40, 0));
+            MoveTo(TileRow, new Thickness(346, expanded ? 60 : 110, 0, 0));
+            MoveTo(MetaPanel, new Thickness(346, expanded ? 490 : 538, 0, 0));
+            MoveTo(ExpandedPanel, new Thickness(346, 614, 40, 0));
+            if (expanded) LyricsPanel.Visibility = Visibility.Collapsed;
             // Description, live line and friends only fit with the
             // row collapsed. Expanded bands stay clear without them.
             var infoVis = expanded ? Visibility.Collapsed : Visibility.Visible;
@@ -1406,6 +1421,11 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.3.0"] = new[]
+            {
+                "Synced lyrics next to the music player",
+                "Main area moved up for more room at the bottom",
+            },
             ["0.2.9"] = new[]
             {
                 "Music player back in the bottom left.",
@@ -3316,6 +3336,8 @@ namespace Playdeck
             BgDim.Opacity = st.BackgroundDim == "Low" ? 0.55 : 1;
             BgDimExtra.Opacity = st.BackgroundDim == "High" ? 0.22 : 0;
             if (!st.ShowMusic) MusicPanel.Visibility = Visibility.Collapsed;
+            if (!st.ShowMusic || !st.ShowLyrics)
+                LyricsPanel.Visibility = Visibility.Collapsed;
             else _ = _media.RefreshAsync();
             RailPanel.Visibility = _data.Games.Count == 0 || !st.ShowRail
                 ? Visibility.Collapsed : Visibility.Visible;
@@ -3368,6 +3390,9 @@ namespace Playdeck
             SettingsList.Children.Add(SettingRow("Music player",
                 OnOff(st.ShowMusic),
                 () => { st.ShowMusic = !st.ShowMusic; SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Lyrics",
+                OnOff(st.ShowLyrics),
+                () => { st.ShowLyrics = !st.ShowLyrics; SaveSettings(); ApplySettings(); }));
             SettingsList.Children.Add(SettingRow("Rows rail",
                 OnOff(st.ShowRail),
                 () => { st.ShowRail = !st.ShowRail; SaveSettings(); }));
@@ -3948,17 +3973,22 @@ namespace Playdeck
                 || string.IsNullOrEmpty(info.Title))
             {
                 MusicPanel.Visibility = Visibility.Collapsed;
+                LyricsPanel.Visibility = Visibility.Collapsed;
                 StopEq();
                 return;
             }
             MusicPanel.Visibility = Visibility.Visible;
             _musicDuration = info.DurationSeconds;
+            _musicPosition = info.PositionSeconds;
+            _musicPositionAt = DateTime.UtcNow;
+            _musicPlaying = info.IsPlaying;
             _musicCanSeek = info.CanSeek;
             string key = info.Title + "|" + info.Artist + "|"
                 + (info.Thumbnail?.Length ?? 0);
             if (key != _musicKey)
             {
                 _musicKey = key;
+                _ = LoadLyricsAsync(info);
                 MusicTitle.Text = info.Title;
                 MusicArtist.Text = info.Artist;
                 ResetMarquee(MusicTitle);
@@ -4004,6 +4034,68 @@ namespace Playdeck
                 && MusicPanel.Visibility == Visibility.Visible)
                 _eq.Ensure(info.SourceAppId);
             else StopEq();
+        }
+
+        private async Task LoadLyricsAsync(NowPlaying info)
+        {
+            string key = info.Artist + "|" + info.Title;
+            _lyricsKey = key;
+            _lyrics = new List<LyricLine>();
+            _lyricIndex = -2;
+            LyricsPanel.Visibility = Visibility.Collapsed;
+            if (!_data.Settings.ShowLyrics) return;
+            var lines = await LyricsService.GetAsync(
+                info.Title, info.Artist, info.Album, info.DurationSeconds);
+            if (_lyricsKey != key) return;
+            _lyrics = lines;
+            _lyricIndex = -2;
+            UpdateLyrics();
+        }
+
+        private void UpdateLyrics()
+        {
+            bool expanded = ExpandedPanel.Visibility == Visibility.Visible;
+            if (!_data.Settings.ShowLyrics || _lyrics.Count == 0
+                || MusicPanel.Visibility != Visibility.Visible || expanded
+                || !IsActive)
+            {
+                if (expanded || _lyrics.Count == 0
+                    || !_data.Settings.ShowLyrics)
+                    LyricsPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            double pos = _musicPosition + (_musicPlaying
+                ? (DateTime.UtcNow - _musicPositionAt).TotalSeconds : 0);
+            int index = -1;
+            for (int i = 0; i < _lyrics.Count; i++)
+            {
+                if (_lyrics[i].Time <= pos) index = i;
+                else break;
+            }
+            if (index == _lyricIndex
+                && LyricsPanel.Visibility == Visibility.Visible)
+                return;
+            _lyricIndex = index;
+            string current = index >= 0 ? _lyrics[index].Text : "";
+            string next = "";
+            for (int i = index + 1; i < _lyrics.Count; i++)
+            {
+                if (!string.IsNullOrEmpty(_lyrics[i].Text))
+                {
+                    next = _lyrics[i].Text;
+                    break;
+                }
+            }
+            if (string.IsNullOrEmpty(current) && string.IsNullOrEmpty(next))
+            {
+                LyricsPanel.Visibility = Visibility.Collapsed;
+                return;
+            }
+            LyricCurrent.Text = current;
+            LyricNext.Text = next;
+            LyricsPanel.Visibility = Visibility.Visible;
+            LyricsPanel.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(220)));
         }
 
         private static string FormatTime(double seconds)

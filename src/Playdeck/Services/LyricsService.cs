@@ -1,0 +1,157 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+namespace Playdeck.Services
+{
+    public class LyricLine
+    {
+        public double Time;
+        public string Text = "";
+    }
+
+    // Synced lyrics from LRCLIB, cached on disk per track.
+    public static class LyricsService
+    {
+        private static readonly HttpClient Http = MakeClient();
+
+        private static HttpClient MakeClient()
+        {
+            var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Playdeck");
+            return client;
+        }
+
+        private static string CacheDir => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Playdeck", "Lyrics");
+
+        public static async Task<List<LyricLine>> GetAsync(
+            string title, string artist, string album, double duration)
+        {
+            string key = (artist + "|" + title + "|"
+                + Math.Round(duration)).ToLowerInvariant();
+            string file = Path.Combine(CacheDir, Hash(key) + ".lrc");
+            try
+            {
+                if (File.Exists(file))
+                    return Parse(await File.ReadAllTextAsync(file));
+            }
+            catch { }
+
+            string lrc = null;
+            try
+            {
+                if (!string.IsNullOrEmpty(album) && duration > 0)
+                {
+                    string url = "https://lrclib.net/api/get?artist_name="
+                        + Uri.EscapeDataString(artist)
+                        + "&track_name=" + Uri.EscapeDataString(title)
+                        + "&album_name=" + Uri.EscapeDataString(album)
+                        + "&duration=" + Math.Round(duration);
+                    lrc = await FetchSyncedAsync(url, false, duration);
+                }
+                if (string.IsNullOrEmpty(lrc))
+                {
+                    string url = "https://lrclib.net/api/search?artist_name="
+                        + Uri.EscapeDataString(artist)
+                        + "&track_name=" + Uri.EscapeDataString(title);
+                    lrc = await FetchSyncedAsync(url, true, duration);
+                }
+            }
+            catch { }
+
+            try
+            {
+                Directory.CreateDirectory(CacheDir);
+                await File.WriteAllTextAsync(file, lrc ?? "");
+            }
+            catch { }
+            return Parse(lrc ?? "");
+        }
+
+        private static async Task<string> FetchSyncedAsync(
+            string url, bool isSearch, double duration)
+        {
+            using (var resp = await Http.GetAsync(url))
+            {
+                if (!resp.IsSuccessStatusCode) return null;
+                string json = await resp.Content.ReadAsStringAsync();
+                using (var doc = JsonDocument.Parse(json))
+                {
+                    if (!isSearch)
+                        return SyncedOf(doc.RootElement);
+                    string best = null;
+                    double bestDiff = double.MaxValue;
+                    foreach (var item in doc.RootElement.EnumerateArray())
+                    {
+                        string synced = SyncedOf(item);
+                        if (string.IsNullOrEmpty(synced)) continue;
+                        double diff = 0;
+                        if (duration > 0
+                            && item.TryGetProperty("duration", out var d)
+                            && d.TryGetDouble(out double theirs))
+                            diff = Math.Abs(theirs - duration);
+                        if (diff < bestDiff)
+                        {
+                            bestDiff = diff;
+                            best = synced;
+                        }
+                    }
+                    return best;
+                }
+            }
+        }
+
+        private static string SyncedOf(JsonElement item)
+        {
+            if (item.TryGetProperty("instrumental", out var inst)
+                && inst.ValueKind == JsonValueKind.True)
+                return null;
+            if (item.TryGetProperty("syncedLyrics", out var synced)
+                && synced.ValueKind == JsonValueKind.String)
+                return synced.GetString();
+            return null;
+        }
+
+        private static string Hash(string text)
+        {
+            using (var sha = SHA256.Create())
+            {
+                var bytes = sha.ComputeHash(Encoding.UTF8.GetBytes(text));
+                var sb = new StringBuilder();
+                foreach (byte b in bytes) sb.Append(b.ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        public static List<LyricLine> Parse(string lrc)
+        {
+            var lines = new List<LyricLine>();
+            if (string.IsNullOrEmpty(lrc)) return lines;
+            var stamp = new Regex(@"\[(\d+):(\d+(?:\.\d+)?)\]");
+            foreach (string raw in lrc.Split('\n'))
+            {
+                var matches = stamp.Matches(raw);
+                if (matches.Count == 0) continue;
+                string text = stamp.Replace(raw, "").Trim();
+                foreach (Match m in matches)
+                {
+                    double time = int.Parse(m.Groups[1].Value) * 60
+                        + double.Parse(m.Groups[2].Value,
+                            CultureInfo.InvariantCulture);
+                    lines.Add(new LyricLine { Time = time, Text = text });
+                }
+            }
+            lines.Sort((a, b) => a.Time.CompareTo(b.Time));
+            return lines;
+        }
+    }
+}
