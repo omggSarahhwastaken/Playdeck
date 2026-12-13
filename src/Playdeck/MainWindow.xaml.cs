@@ -1407,6 +1407,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.6"] = new[]
+            {
+                "Menu fits on screen again, Exit included",
+            },
             ["0.2.5"] = new[]
             {
                 "PC stays awake while Steam or Epic is downloading",
@@ -2152,6 +2156,10 @@ namespace Playdeck
 
         private void OpenPanel(Grid panel)
         {
+            // Music player sits under the menu drawer and ghosts
+            // through it. Hide it while any drawer is open.
+            MusicPanel.Visibility = Visibility.Collapsed;
+            StopEq();
             ShowDrawerBlur();
             panel.Tag = null;
             panel.Visibility = Visibility.Visible;
@@ -2206,6 +2214,11 @@ namespace Playdeck
                 }
             };
             slide.BeginAnimation(TranslateTransform.XProperty, anim);
+            bool anyOpen = new[] { MenuPanel, FriendsPanel, SettingsPanel }
+                .Any(pn => pn.Visibility == Visibility.Visible
+                    && (string)pn.Tag != "closing");
+            if (!anyOpen && _data.Settings.ShowMusic)
+                _ = _media.RefreshAsync();
         }
 
         private List<Button> PanelItems()

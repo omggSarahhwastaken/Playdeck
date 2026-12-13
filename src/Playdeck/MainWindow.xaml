@@ -50,6 +50,11 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="MenuRowButton" TargetType="Button"
+               BasedOn="{StaticResource SceneMenuButton}">
+            <Setter Property="FontSize" Value="26"/>
+            <Setter Property="Padding" Value="18,11"/>
+        </Style>
     </Window.Resources>
     <Viewbox Stretch="Uniform">
         <Grid x:Name="Root" Width="1920" Height="1080" Background="#0E141B">
@@ -371,50 +376,50 @@
                     <Rectangle.Fill>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
                             <GradientStop Color="#F50A0E13" Offset="0"/>
-                            <GradientStop Color="#E60A0E13" Offset="0.34"/>
-                            <GradientStop Color="#A60A0E13" Offset="0.58"/>
-                            <GradientStop Color="#400A0E13" Offset="0.82"/>
+                            <GradientStop Color="#F50A0E13" Offset="0.34"/>
+                            <GradientStop Color="#E00A0E13" Offset="0.58"/>
+                            <GradientStop Color="#8C0A0E13" Offset="0.82"/>
                             <GradientStop Color="#140A0E13" Offset="1"/>
                         </LinearGradientBrush>
                     </Rectangle.Fill>
                 </Rectangle>
                 <StackPanel x:Name="MenuContent" Width="470"
                             HorizontalAlignment="Left" VerticalAlignment="Top"
-                            Margin="64,84,0,0">
+                            Margin="64,64,0,0">
                     <StackPanel.RenderTransform>
                         <TranslateTransform/>
                     </StackPanel.RenderTransform>
                     <TextBlock Text="Playdeck" FontSize="42" FontWeight="Bold"/>
                     <TextBlock x:Name="MenuStatus" FontSize="16" Foreground="#9AA4AE"
-                               TextWrapping="Wrap" Margin="2,8,0,40"/>
-                    <Button Content="Scan for games" Style="{StaticResource SceneMenuButton}"
+                               TextWrapping="Wrap" Margin="2,8,0,26"/>
+                    <Button Content="Scan for games" Style="{StaticResource MenuRowButton}"
                             Click="Scan_Click"/>
-                    <Button Content="Scan all drives" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Scan all drives" Style="{StaticResource MenuRowButton}"
                             Click="ScanAll_Click"/>
-                    <Button Content="Add a game" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Add a game" Style="{StaticResource MenuRowButton}"
                             Click="AddApp_Click"/>
-                    <Button Content="Add a Roblox game" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Add a Roblox game" Style="{StaticResource MenuRowButton}"
                             Click="AddRoblox_Click"/>
-                    <Button Content="Edit rows" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Edit rows" Style="{StaticResource MenuRowButton}"
                             Click="EditRows_Click"/>
-                    <Button Content="Clean up duplicates" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Clean up duplicates" Style="{StaticResource MenuRowButton}"
                             Click="CleanDuplicates_Click"/>
-                    <Button Content="Check for missing games" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Check for missing games" Style="{StaticResource MenuRowButton}"
                             Click="CheckMissing_Click"/>
                     <Button x:Name="MenuRobloxButton" Content="Log in with Roblox"
-                            Style="{StaticResource SceneMenuButton}" Click="RobloxLogin_Click"/>
+                            Style="{StaticResource MenuRowButton}" Click="RobloxLogin_Click"/>
                     <Button x:Name="MenuWatchbloxButton" Content="Use Watchblox login"
-                            Style="{StaticResource SceneMenuButton}" Click="UseWatchblox_Click"
+                            Style="{StaticResource MenuRowButton}" Click="UseWatchblox_Click"
                             Visibility="Collapsed"/>
                     <Button x:Name="MenuRobloxLogoutButton" Content="Log out of Roblox"
-                            Style="{StaticResource SceneMenuButton}" Click="RobloxLogout_Click"
+                            Style="{StaticResource MenuRowButton}" Click="RobloxLogout_Click"
                             Visibility="Collapsed"/>
-                    <Button Content="Check for updates" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Check for updates" Style="{StaticResource MenuRowButton}"
                             Click="CheckUpdates_Click"/>
-                    <Button Content="Minimize to tray" Style="{StaticResource SceneMenuButton}"
+                    <Button Content="Minimize to tray" Style="{StaticResource MenuRowButton}"
                             Click="MinimizeToTray_Click"/>
-                    <Button Content="Exit Playdeck" Style="{StaticResource SceneMenuButton}"
-                            Margin="0,22,0,0" Click="Exit_Click"/>
+                    <Button Content="Exit Playdeck" Style="{StaticResource MenuRowButton}"
+                            Margin="0,14,0,0" Click="Exit_Click"/>
                 </StackPanel>
             </Grid>
 
