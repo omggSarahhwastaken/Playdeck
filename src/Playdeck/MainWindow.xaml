@@ -256,6 +256,12 @@
                                                    VerticalAlignment="Bottom" Margin="0,0,2,0"/>
                                         <Rectangle x:Name="Eq4" Width="3" Height="14"
                                                    Fill="{DynamicResource AccentBrush}"
+                                                   VerticalAlignment="Bottom" Margin="0,0,2,0"/>
+                                        <Rectangle x:Name="Eq5" Width="3" Height="14"
+                                                   Fill="{DynamicResource AccentBrush}"
+                                                   VerticalAlignment="Bottom" Margin="0,0,2,0"/>
+                                        <Rectangle x:Name="Eq6" Width="3" Height="14"
+                                                   Fill="{DynamicResource AccentBrush}"
                                                    VerticalAlignment="Bottom"/>
                                     </StackPanel>
                                 </Grid>

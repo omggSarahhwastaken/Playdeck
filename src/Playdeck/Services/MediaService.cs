@@ -14,6 +14,7 @@ namespace Playdeck.Services
         public double PositionSeconds;
         public double DurationSeconds;
         public bool CanSeek;
+        public string SourceAppId = "";
     }
 
     // Now playing from the Windows media controls (Spotify etc).
@@ -83,6 +84,7 @@ namespace Playdeck.Services
                 }
                 var info = new NowPlaying
                 {
+                    SourceAppId = _session.SourceAppUserModelId ?? "",
                     Title = props.Title ?? "",
                     Artist = props.Artist ?? "",
                 };

@@ -15,7 +15,6 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using System.Runtime.InteropServices;
-using System.Net.NetworkInformation;
 using System.Windows.Threading;
 using Playdeck.Models;
 using Playdeck.Services;
@@ -70,12 +69,9 @@ namespace Playdeck
         private CancellationTokenSource _infoCts;
         private List<RobloxFriend> _friends = new List<RobloxFriend>();
         private string _musicKey = "";
-        private bool _eqRunning;
         private double _musicDuration;
         private bool _musicCanSeek;
-        private long _pingMs = -1;
-        private DateTime _pingAt = DateTime.MinValue;
-        private bool _pingBusy;
+        private readonly AudioEq _eq = new AudioEq();
         private readonly DispatcherTimer _heroTimer = new DispatcherTimer();
         private readonly DispatcherTimer _settleTimer = new DispatcherTimer();
         private GameEntry _heroPending;
@@ -182,6 +178,8 @@ namespace Playdeck
             _clockTimer.Start();
 
             _media.Changed += info => Dispatcher.Invoke(() => UpdateMusic(info));
+            _eq.Levels += levels => Dispatcher.BeginInvoke(
+                new Action(() => SetEqLevels(levels)));
             _ = _media.StartAsync();
             _mediaTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
             _mediaTimer.Tick += async (s2, e2) =>
@@ -727,6 +725,7 @@ namespace Playdeck
         {
             _heroTimer.Stop();
             _settleTimer.Stop();
+            _eq.Stop();
             _panTimer.Stop();
             _clockTimer?.Stop();
             _mediaTimer?.Stop();
@@ -1407,6 +1406,11 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.8"] = new[]
+            {
+                "Equalizer bars move to the real music now",
+                "Ping removed from the vitals corner",
+            },
             ["0.2.7"] = new[]
             {
                 "Menu button stays visible while the menu is open",
@@ -1422,7 +1426,7 @@ namespace Playdeck
                 "Game description and player count under the name",
                 "Friends playing the picked game show up, click to join them",
                 "Servers list on Roblox games, join the exact server",
-                "Ping in the vitals corner",
+                "Equalizer bars move to the real music now",
                 "Music player looks alive now, with seek and times",
                 "Switching games uses way less memory now",
             },
@@ -3544,12 +3548,9 @@ namespace Playdeck
                 uint ram = GlobalMemoryStatusEx(ref mem) ? mem.MemoryLoad : 0;
                 string gpu = GpuUtilization();
                 VitalsText.Inlines.Clear();
-                RefreshPing();
-                string ping = _pingMs >= 0
-                    ? "   PING " + _pingMs + "ms" : "";
                 VitalsText.Inlines.Add(new Run(
                     "CPU " + Math.Round(Math.Clamp(cpu, 0, 100))
-                    + "%   " + gpu + "   RAM " + ram + "%" + ping));
+                    + "%   " + gpu + "   RAM " + ram + "%"));
                 string disk = DiskWarning();
                 if (!string.IsNullOrEmpty(disk))
                     VitalsText.Inlines.Add(new Run("   " + disk)
@@ -3937,56 +3938,6 @@ namespace Playdeck
             catch { }
         }
 
-        // Ping for the vitals corner. Only while focused, vitals
-        // timer drives it, so it stops idle and in the tray.
-        private void RefreshPing()
-        {
-            if (_pingBusy || !IsActive) return;
-            if ((DateTime.UtcNow - _pingAt).TotalSeconds < 5) return;
-            _pingAt = DateTime.UtcNow;
-            _pingBusy = true;
-            _ = Task.Run(async () =>
-            {
-                long result = -1;
-                try
-                {
-                    using var ping = new Ping();
-                    var reply = await ping.SendPingAsync("1.1.1.1", 1500);
-                    if (reply.Status == IPStatus.Success)
-                        result = reply.RoundtripTime;
-                }
-                catch { }
-                if (result < 0)
-                {
-                    try
-                    {
-                        string gateway = System.Net.NetworkInformation
-                            .NetworkInterface.GetAllNetworkInterfaces()
-                            .Where(n => n.OperationalStatus
-                                == OperationalStatus.Up)
-                            .SelectMany(n => n.GetIPProperties()
-                                .GatewayAddresses)
-                            .Select(g => g.Address.ToString())
-                            .FirstOrDefault(a => a.Contains("."));
-                        if (!string.IsNullOrEmpty(gateway))
-                        {
-                            using var ping = new Ping();
-                            var reply = await ping.SendPingAsync(
-                                gateway, 1500);
-                            if (reply.Status == IPStatus.Success)
-                                result = reply.RoundtripTime;
-                        }
-                    }
-                    catch { }
-                }
-                Dispatcher.Invoke(() =>
-                {
-                    _pingMs = result;
-                    _pingBusy = false;
-                });
-            });
-        }
-
         private void UpdateMusic(NowPlaying info)
         {
             if (!_data.Settings.ShowMusic || info == null
@@ -4045,7 +3996,9 @@ namespace Playdeck
             MusicElapsed.Text = FormatTime(info.PositionSeconds);
             MusicTotal.Text = info.DurationSeconds > 0
                 ? FormatTime(info.DurationSeconds) : "";
-            if (info.IsPlaying && IsActive) StartEq();
+            if (info.IsPlaying && IsActive
+                && MusicPanel.Visibility == Visibility.Visible)
+                _eq.Ensure(info.SourceAppId);
             else StopEq();
         }
 
@@ -4056,40 +4009,26 @@ namespace Playdeck
                 ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
         }
 
-        private void StartEq()
+        private void SetEqLevels(float[] levels)
         {
-            if (_eqRunning) return;
-            _eqRunning = true;
-            var bars = new[] { Eq1, Eq2, Eq3, Eq4 };
-            double[] speeds = { 0.42, 0.31, 0.53, 0.37 };
+            var bars = new[] { Eq1, Eq2, Eq3, Eq4, Eq5, Eq6 };
             for (int i = 0; i < bars.Length; i++)
             {
-                var scale = new ScaleTransform(1, 0.35);
-                bars[i].RenderTransform = scale;
-                bars[i].RenderTransformOrigin = new Point(0.5, 1);
-                scale.BeginAnimation(ScaleTransform.ScaleYProperty,
-                    new DoubleAnimation(0.25, 1,
-                        TimeSpan.FromSeconds(speeds[i]))
-                    {
-                        AutoReverse = true,
-                        RepeatBehavior = RepeatBehavior.Forever,
-                        EasingFunction = new SineEase
-                            { EasingMode = EasingMode.EaseInOut },
-                    });
+                if (!(bars[i].RenderTransform is ScaleTransform scale))
+                {
+                    scale = new ScaleTransform(1, 0.08);
+                    bars[i].RenderTransform = scale;
+                    bars[i].RenderTransformOrigin = new Point(0.5, 1);
+                }
+                double level = i < levels.Length ? levels[i] : 0;
+                scale.ScaleY = 0.08 + Math.Clamp(level, 0, 1) * 0.92;
             }
         }
 
         private void StopEq()
         {
-            _eqRunning = false;
-            foreach (var bar in new[] { Eq1, Eq2, Eq3, Eq4 })
-            {
-                if (bar.RenderTransform is ScaleTransform scale)
-                {
-                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-                    scale.ScaleY = 0.25;
-                }
-            }
+            _eq.Stop();
+            SetEqLevels(new float[6]);
         }
 
         private void ResetMarquee(TextBlock text)
