@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Playdeck</AssemblyName>
     <RootNamespace>Playdeck</RootNamespace>
-    <Version>0.1.8</Version>
+    <Version>0.1.9</Version>
     <Product>Playdeck</Product>
     <Description>Playdeck - game launcher</Description>
     <ApplicationIcon>app.ico</ApplicationIcon>

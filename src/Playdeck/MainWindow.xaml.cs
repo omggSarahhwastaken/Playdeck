@@ -330,10 +330,10 @@ namespace Playdeck
                 if (pair.Key == _selected)
                 {
                     tile.BorderBrush = AccentBrush();
-                    double left = 330 + i * (TileW + 20);
+                    double left = 346 + i * (TileW + 20);
                     double grow = TileW * 0.38;
                     double lo = Math.Max(0, (left + TileW + grow - 1900) / grow);
-                    double hi = Math.Min(1, (left - 320) / grow);
+                    double hi = Math.Min(1, (left - 346) / grow);
                     double origin = Math.Max(lo, Math.Min(hi, 0.5));
                     GrowTile(tile, 1.38, origin);
                 }
@@ -353,10 +353,10 @@ namespace Playdeck
                 {
                     if (thumb != null)
                         thumb.BorderBrush = AccentBrush();
-                    double left = 330 + i * 396;
+                    double left = 358 + i * 396;
                     double grow = 380 * 0.18;
                     double lo = Math.Max(0, (left + 380 + grow - 1900) / grow);
-                    double hi = Math.Min(1, (left - 320) / grow);
+                    double hi = Math.Min(1, (left - 346) / grow);
                     double origin = Math.Max(lo, Math.Min(hi, 0.5));
                     GrowTile(card, 1.18, origin);
                 }
@@ -495,6 +495,7 @@ namespace Playdeck
             var ordered = OrderedGames();
             if (ordered.Count == 0) return;
             int start = ((_stripOffset % ordered.Count) + ordered.Count) % ordered.Count;
+            _stripOffset = start;
             int shown = Math.Min((int)(1590 / (TileW + 20)) + 1, ordered.Count);
             for (int i = 0; i < shown; i++)
             {
@@ -872,6 +873,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.1.9"] = new[]
+            {
+                "Fixed the far left tile getting cut off",
+            },
             ["0.1.8"] = new[]
             {
                 "Fixed a crash on launch",

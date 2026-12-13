@@ -118,7 +118,7 @@
             </StackPanel>
 
             <!-- game row -->
-            <Grid x:Name="TileRow" Margin="330,200,0,0" Height="440"
+            <Grid x:Name="TileRow" Margin="346,200,0,0" Height="440"
                   VerticalAlignment="Top" HorizontalAlignment="Left" Width="1590"
                   ClipToBounds="False">
                 <StackPanel x:Name="CapsuleStrip" Orientation="Horizontal"
@@ -126,7 +126,7 @@
             </Grid>
 
             <!-- name and playtime -->
-            <StackPanel x:Name="MetaPanel" Margin="330,640,0,0"
+            <StackPanel x:Name="MetaPanel" Margin="346,640,0,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top">
                 <TextBlock x:Name="HeroName" FontSize="42" FontWeight="Bold"/>
                 <StackPanel Orientation="Horizontal" Margin="2,6,0,0">
@@ -141,7 +141,7 @@
                         HorizontalAlignment="Left" VerticalAlignment="Top"/>
 
             <!-- expanded row -->
-            <StackPanel x:Name="ExpandedPanel" Margin="330,700,40,0"
+            <StackPanel x:Name="ExpandedPanel" Margin="346,700,40,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Visibility="Collapsed" ClipToBounds="False">
                 <TextBlock x:Name="ExpandedLabel" FontSize="24" FontWeight="SemiBold"
@@ -150,7 +150,7 @@
                               VerticalScrollBarVisibility="Disabled" Margin="0,4,0,0"
                               Width="1550" ClipToBounds="False">
                     <StackPanel x:Name="ExpandedCards" Orientation="Horizontal"
-                                Margin="0,26,0,26" ClipToBounds="False"/>
+                                Margin="12,26,0,26" ClipToBounds="False"/>
                 </ScrollViewer>
             </StackPanel>
 
