@@ -10,6 +10,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
@@ -30,7 +31,11 @@ namespace Playdeck
         private bool _searchOpen;
         private CancellationTokenSource _scanCts;
         private DateTime _lastWheel = DateTime.MinValue;
-        private Point? _hoverAnchor;
+        private int _stripOffset;
+        private readonly Dictionary<GameEntry, Border> _tiles =
+            new Dictionary<GameEntry, Border>();
+        private readonly Dictionary<GameEntry, StackPanel> _cards =
+            new Dictionary<GameEntry, StackPanel>();
         private readonly DispatcherTimer _toastTimer = new DispatcherTimer();
         private readonly DispatcherTimer _friendsTimer = new DispatcherTimer();
 
@@ -227,7 +232,7 @@ namespace Playdeck
         {
             bool empty = _data.Games.Count == 0;
             EmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
-            HeroRow.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            TileRow.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             MetaPanel.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             RailPanel.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             if (empty) ExpandedPanel.Visibility = Visibility.Collapsed;
@@ -236,44 +241,111 @@ namespace Playdeck
             {
                 if (_selected == null || !_data.Games.Contains(_selected))
                     _selected = OrderedGames()[0];
-                SelectGame(_selected, rebuildStrip: true);
+                SelectGame(_selected);
+                RenderCapsules();
             }
             RenderRail();
             RenderExpanded();
             UpdateMenuStatus();
         }
 
-        private void SelectGame(GameEntry game, bool rebuildStrip = true)
+        private void SelectGame(GameEntry game)
         {
             if (game == null) return;
             _selected = game;
             _bgFlip = !_bgFlip;
             Crossfade(BgA, BgB, ArtCache.For(game, "hero"));
-            Crossfade(HeroImageA, HeroImageB, ArtCache.For(game, "wide"));
-            var heroArt = ArtCache.For(game, "wide");
-            HeroFallback.Visibility = heroArt == null ? Visibility.Visible : Visibility.Collapsed;
-            HeroFallback.Text = game.Name;
             UpdateMeta(game);
-            if (rebuildStrip) RenderCapsules();
+            ApplySelectionStyle();
         }
 
-        // Hovering promotes a game to the hero, which rebuilds the strip
-        // and drops a different tile under the cursor. Without this guard
-        // that tile hovers too and it skips through the whole library.
-        // Only count a hover once the mouse has actually moved since the
-        // last one.
+        // The selected tile grows where it sits. Origin is clamped so
+        // the grown tile never runs off the edge of the screen.
+        private void ApplySelectionStyle()
+        {
+            int i = 0;
+            foreach (var pair in _tiles)
+            {
+                var tile = pair.Value;
+                if (pair.Key == _selected)
+                {
+                    tile.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
+                    double left = 330 + i * 420;
+                    double grow = 400 * 0.38;
+                    double lo = Math.Max(0, (left + 400 + grow - 1900) / grow);
+                    double hi = Math.Min(1, (left - 320) / grow);
+                    double origin = Math.Max(lo, Math.Min(hi, 0.5));
+                    GrowTile(tile, 1.38, origin);
+                }
+                else
+                {
+                    tile.BorderBrush = Brushes.Transparent;
+                    ShrinkTile(tile);
+                }
+                i++;
+            }
+            i = 0;
+            foreach (var pair in _cards)
+            {
+                var card = pair.Value;
+                var thumb = card.Children[0] as Border;
+                if (pair.Key == _selected)
+                {
+                    if (thumb != null)
+                        thumb.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
+                    double left = 330 + i * 396;
+                    double grow = 380 * 0.18;
+                    double lo = Math.Max(0, (left + 380 + grow - 1900) / grow);
+                    double hi = Math.Min(1, (left - 320) / grow);
+                    double origin = Math.Max(lo, Math.Min(hi, 0.5));
+                    GrowTile(card, 1.18, origin);
+                }
+                else
+                {
+                    if (thumb != null) thumb.BorderBrush = Brushes.Transparent;
+                    ShrinkTile(card);
+                }
+                i++;
+            }
+        }
+
+        // Hover only picks the game for the hero. The strip stays put,
+        // scrolling is wheel, keys and controller only.
         private void HoverSelect(GameEntry game)
         {
-            if (_selected == game) return;
-            Point pos = Mouse.GetPosition(this);
-            if (_hoverAnchor.HasValue)
+            if (_selected != game) SelectGame(game);
+        }
+
+        // Grow the hovered tile in place. Transform only, so neighbors
+        // never move and the strip never scrolls.
+        private void GrowTile(FrameworkElement tile, double scale, double originX = 0.5)
+        {
+            var grow = new ScaleTransform(1, 1);
+            tile.RenderTransform = grow;
+            tile.RenderTransformOrigin = new Point(originX, 0.5);
+            Panel.SetZIndex(tile, 5);
+            tile.Effect = new DropShadowEffect
             {
-                double dx = pos.X - _hoverAnchor.Value.X;
-                double dy = pos.Y - _hoverAnchor.Value.Y;
-                if (dx * dx + dy * dy < 48 * 48) return;
+                Color = Color.FromRgb(0x8B, 0x5C, 0xF6),
+                BlurRadius = 36,
+                ShadowDepth = 10,
+                Opacity = 0.45,
+            };
+            var anim = new DoubleAnimation(scale, TimeSpan.FromMilliseconds(140));
+            grow.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+            grow.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+        }
+
+        private void ShrinkTile(FrameworkElement tile)
+        {
+            Panel.SetZIndex(tile, 0);
+            tile.Effect = null;
+            if (tile.RenderTransform is ScaleTransform grow)
+            {
+                var anim = new DoubleAnimation(1, TimeSpan.FromMilliseconds(140));
+                grow.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+                grow.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
             }
-            _hoverAnchor = pos;
-            SelectGame(game);
         }
 
         private void Crossfade(Image a, Image b, BitmapImage source)
@@ -300,22 +372,28 @@ namespace Playdeck
         private void RenderCapsules()
         {
             CapsuleStrip.Children.Clear();
+            _tiles.Clear();
             var ordered = OrderedGames();
-            int start = ordered.IndexOf(_selected);
-            for (int i = 1; i < ordered.Count && i <= 7; i++)
+            if (ordered.Count == 0) return;
+            int start = ((_stripOffset % ordered.Count) + ordered.Count) % ordered.Count;
+            int shown = Math.Min(5, ordered.Count);
+            for (int i = 0; i < shown; i++)
             {
                 var game = ordered[(start + i) % ordered.Count];
-                CapsuleStrip.Children.Add(MakeCapsule(game));
+                var tile = MakeCapsule(game);
+                _tiles[game] = tile;
+                CapsuleStrip.Children.Add(tile);
             }
+            ApplySelectionStyle();
         }
 
         private Border MakeCapsule(GameEntry game)
         {
             var border = new Border
             {
-                Width = 240,
-                Height = 432,
-                Margin = new Thickness(0, 0, 16, 0),
+                Width = 400,
+                Height = 225,
+                Margin = new Thickness(0, 0, 20, 0),
                 Background = new SolidColorBrush(Color.FromRgb(0x17, 0x1D, 0x25)),
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(3),
@@ -323,9 +401,9 @@ namespace Playdeck
                 Tag = game,
             };
             var grid = new Grid();
-            var art = ArtCache.For(game, "portrait");
+            var art = ArtCache.For(game, "wide");
             if (art != null)
-                grid.Children.Add(new Image { Source = art, Stretch = Stretch.UniformToFill });
+                grid.Children.Add(new Image { Source = art, Stretch = Stretch.Uniform });
             else
                 grid.Children.Add(new TextBlock
                 {
@@ -339,12 +417,7 @@ namespace Playdeck
                     Margin = new Thickness(18),
                 });
             border.Child = grid;
-            border.MouseEnter += (s, e) =>
-            {
-                border.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
-                HoverSelect(game);
-            };
-            border.MouseLeave += (s, e) => border.BorderBrush = Brushes.Transparent;
+            border.MouseEnter += (s, e) => HoverSelect(game);
             border.MouseLeftButtonUp += (s, e) => LaunchGame(game);
             border.ContextMenu = GameMenu(game);
             return border;
@@ -401,7 +474,7 @@ namespace Playdeck
                     };
                     var art = ArtCache.For(game, "wide");
                     if (art != null)
-                        thumb.Child = new Image { Source = art, Stretch = Stretch.UniformToFill };
+                        thumb.Child = new Image { Source = art, Stretch = Stretch.Uniform };
                     thumbs.Children.Add(thumb);
                 }
                 inner.Children.Add(thumbs);
@@ -442,6 +515,7 @@ namespace Playdeck
             var games = RowGames(row);
             ExpandedLabel.Text = row.Name;
             ExpandedCards.Children.Clear();
+            _cards.Clear();
             if (games.Count == 0)
             {
                 ExpandedCards.Children.Add(new TextBlock
@@ -455,29 +529,34 @@ namespace Playdeck
                 });
             }
             foreach (var game in games)
-                ExpandedCards.Children.Add(MakeCard(game));
+            {
+                var card = MakeCard(game);
+                _cards[game] = card;
+                ExpandedCards.Children.Add(card);
+            }
             ExpandedPanel.Visibility = Visibility.Visible;
+            ApplySelectionStyle();
         }
 
         private StackPanel MakeCard(GameEntry game)
         {
             var panel = new StackPanel
             {
-                Width = 340,
+                Width = 380,
                 Margin = new Thickness(0, 0, 16, 0),
                 Cursor = Cursors.Hand,
                 Tag = game,
             };
             var thumb = new Border
             {
-                Height = 191,
+                Height = 214,
                 Background = new SolidColorBrush(Color.FromRgb(0x17, 0x1D, 0x25)),
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(3),
             };
             var art = ArtCache.For(game, "wide");
             if (art != null)
-                thumb.Child = new Image { Source = art, Stretch = Stretch.UniformToFill };
+                thumb.Child = new Image { Source = art, Stretch = Stretch.Uniform };
             else
                 thumb.Child = new TextBlock
                 {
@@ -502,12 +581,7 @@ namespace Playdeck
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 },
             });
-            panel.MouseEnter += (s, e) =>
-            {
-                thumb.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
-                HoverSelect(game);
-            };
-            panel.MouseLeave += (s, e) => thumb.BorderBrush = Brushes.Transparent;
+            panel.MouseEnter += (s, e) => HoverSelect(game);
             panel.MouseLeftButtonUp += (s, e) => LaunchGame(game);
             panel.ContextMenu = GameMenu(game);
             return panel;
@@ -569,11 +643,6 @@ namespace Playdeck
         }
 
 
-        private void Hero_Click(object sender, MouseButtonEventArgs e)
-        {
-            if (_selected != null) LaunchGame(_selected);
-        }
-
         private void LaunchGame(GameEntry game)
         {
             try
@@ -629,14 +698,20 @@ namespace Playdeck
         }
 
 
-        private void MoveSelection(int dir)
+        // Keys and controller only move the selection. The strip
+        // scrolls on mouse wheel and nothing else.
+        private void MoveSelection(int dir, bool scrollStrip = false)
         {
             var ordered = OrderedGames();
             if (ordered.Count == 0) return;
             int i = ordered.IndexOf(_selected);
             i = (i + dir + ordered.Count) % ordered.Count;
-            _hoverAnchor = null;
             SelectGame(ordered[i]);
+            if (scrollStrip)
+            {
+                _stripOffset += dir;
+                RenderCapsules();
+            }
         }
 
         private void Window_MouseWheel(object sender, MouseWheelEventArgs e)
@@ -645,7 +720,7 @@ namespace Playdeck
             if (DialogOverlay.Visibility == Visibility.Visible) return;
             if ((DateTime.UtcNow - _lastWheel).TotalMilliseconds < 280) return;
             _lastWheel = DateTime.UtcNow;
-            MoveSelection(e.Delta < 0 ? 1 : -1);
+            MoveSelection(e.Delta < 0 ? 1 : -1, scrollStrip: true);
         }
 
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -778,8 +853,7 @@ namespace Playdeck
                 g.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0);
             if (hit != null && hit != _selected)
             {
-                _hoverAnchor = null;
-                SelectGame(hit);
+                    SelectGame(hit);
             }
         }
 

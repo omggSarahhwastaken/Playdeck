@@ -66,36 +66,15 @@
                            VerticalAlignment="Center" Margin="22,0,0,0"/>
             </StackPanel>
 
-            <!-- hero row -->
-            <Grid x:Name="HeroRow" Margin="330,142,0,0" Height="440"
+            <!-- game row -->
+            <Grid x:Name="TileRow" Margin="330,250,0,0" Height="360"
                   VerticalAlignment="Top" HorizontalAlignment="Left" Width="1590">
-                <Border x:Name="HeroBorder" Width="780" Height="440"
-                        HorizontalAlignment="Left" VerticalAlignment="Top"
-                        BorderBrush="#8B5CF6" BorderThickness="3" Background="#171D25"
-                        Cursor="Hand" MouseLeftButtonUp="Hero_Click"
-                        RenderTransformOrigin="0.5,0.5">
-                    <Border.RenderTransform>
-                        <TranslateTransform x:Name="HeroLift" Y="-8"/>
-                    </Border.RenderTransform>
-                    <Border.Effect>
-                        <DropShadowEffect Color="#8B5CF6" BlurRadius="46" ShadowDepth="14"
-                                          Direction="270" Opacity="0.35"/>
-                    </Border.Effect>
-                    <Grid>
-                        <Image x:Name="HeroImageA" Stretch="UniformToFill"/>
-                        <Image x:Name="HeroImageB" Stretch="UniformToFill" Opacity="0"/>
-                        <TextBlock x:Name="HeroFallback" FontSize="44" FontWeight="Bold"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"
-                                   TextWrapping="Wrap" TextAlignment="Center" Margin="30"
-                                   Visibility="Collapsed"/>
-                    </Grid>
-                </Border>
                 <StackPanel x:Name="CapsuleStrip" Orientation="Horizontal"
-                            Margin="800,8,0,0" VerticalAlignment="Top"/>
+                            Margin="0,67,0,0" VerticalAlignment="Top"/>
             </Grid>
 
             <!-- name and playtime -->
-            <StackPanel x:Name="MetaPanel" Margin="330,606,0,0"
+            <StackPanel x:Name="MetaPanel" Margin="330,640,0,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top">
                 <TextBlock x:Name="HeroName" FontSize="42" FontWeight="Bold"/>
                 <StackPanel Orientation="Horizontal" Margin="2,6,0,0">
