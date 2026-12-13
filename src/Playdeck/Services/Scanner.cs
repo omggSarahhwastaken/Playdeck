@@ -161,6 +161,62 @@ namespace Playdeck.Services
             return pending;
         }
 
+        // A download is actually moving right now. Paused and
+        // update-waiting do not count, so the PC can still sleep.
+        public static bool DownloadActive()
+        {
+            try
+            {
+                // update running, update started, preallocating,
+                // downloading, staging, committing
+                const long activeBits = 256 | 1024 | 131072 | 262144
+                    | 524288 | 1048576;
+                foreach (string lib in SteamLibraryFolders())
+                {
+                    string steamapps = Path.Combine(lib, "steamapps");
+                    string[] manifests;
+                    try { manifests = Directory.GetFiles(steamapps, "appmanifest_*.acf"); }
+                    catch { continue; }
+                    foreach (string manifest in manifests)
+                    {
+                        try
+                        {
+                            long flags = ParseLong(
+                                File.ReadAllText(manifest), "StateFlags");
+                            if ((flags & activeBits) != 0) return true;
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch { }
+            try
+            {
+                string manifests = Path.Combine(
+                    Environment.GetFolderPath(
+                        Environment.SpecialFolder.CommonApplicationData),
+                    "Epic", "EpicGamesLauncher", "Data", "Manifests");
+                string pending = Path.Combine(manifests, "Pending");
+                if (Directory.Exists(pending)
+                    && Directory.GetFiles(pending, "*.item").Length > 0)
+                    return true;
+                foreach (string file in Directory.GetFiles(manifests, "*.item"))
+                {
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                        if (doc.RootElement.TryGetProperty(
+                                "bIsIncompleteInstall", out var v)
+                            && v.ValueKind == JsonValueKind.True)
+                            return true;
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+            return false;
+        }
+
         // Every Steam game that still has a manifest and an install
         // folder, keyed by app id. Used to check for missing games.
         public static Dictionary<long, SteamInstall> SteamInstalls()

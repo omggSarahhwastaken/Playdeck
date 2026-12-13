@@ -43,19 +43,74 @@ namespace Playdeck.Services
             catch { return ""; }
         }
 
-        // Small in-memory cache so scrolling does not re-decode the
-        // same art over and over. Bounded, oldest entries drop out.
-        // Art on disk stays the source of truth.
-        private static readonly Dictionary<string, BitmapImage> Cache =
-            new Dictionary<string, BitmapImage>();
+        // In-memory cache, bounded by decoded bytes, not count.
+        // A hero at 1920 wide is about 8 MB decoded, so a count
+        // limit let dozens of heroes pile up while switching
+        // games. Heroes get their own tiny cache (current plus
+        // previous), tiles share a byte budget. Art on disk stays
+        // the source of truth, evicted art just decodes again.
+        private class Entry
+        {
+            public BitmapImage Image;
+            public long Bytes;
+            public bool Hero;
+        }
+
+        private static readonly Dictionary<string, Entry> Cache =
+            new Dictionary<string, Entry>();
         private static readonly LinkedList<string> CacheOrder =
             new LinkedList<string>();
-        private const int CacheLimit = 48;
+        private const long HeroBudget = 18L * 1024 * 1024;
+        private const long TileBudget = 24L * 1024 * 1024;
+        private const int HeroLimit = 2;
 
         public static void Clear()
         {
             Cache.Clear();
             CacheOrder.Clear();
+        }
+
+        // After selection settles: keep only the settled hero and
+        // shrink tile art to what is on screen.
+        public static void Trim(string keepHeroFile)
+        {
+            var drop = new List<string>();
+            foreach (var pair in Cache)
+            {
+                if (pair.Value.Hero
+                    && (string.IsNullOrEmpty(keepHeroFile)
+                        || pair.Key.IndexOf(keepHeroFile,
+                            StringComparison.OrdinalIgnoreCase) < 0))
+                    drop.Add(pair.Key);
+            }
+            foreach (string key in drop)
+            {
+                Cache.Remove(key);
+                CacheOrder.Remove(key);
+            }
+            Evict(hero: false, budget: TileBudget / 2, limit: int.MaxValue);
+        }
+
+        private static void Evict(bool hero, long budget, int limit)
+        {
+            long total = 0;
+            int count = 0;
+            foreach (var entry in Cache.Values)
+                if (entry.Hero == hero) { total += entry.Bytes; count++; }
+            var node = CacheOrder.First;
+            while (node != null && (total > budget || count > limit))
+            {
+                var next = node.Next;
+                if (Cache.TryGetValue(node.Value, out var entry)
+                    && entry.Hero == hero)
+                {
+                    total -= entry.Bytes;
+                    count--;
+                    Cache.Remove(node.Value);
+                    CacheOrder.Remove(node);
+                }
+                node = next;
+            }
         }
 
         // Decode at display size, never below it. The canvas is
@@ -81,14 +136,16 @@ namespace Playdeck.Services
             return (int)Math.Ceiling(canvasPx * scale);
         }
 
-        public static BitmapImage Load(string fileName, int decodeWidth = 0)
+        public static BitmapImage Load(string fileName, int decodeWidth = 0,
+            bool hero = false)
         {
             if (string.IsNullOrEmpty(fileName)) return null;
             string path = Path.Combine(Store.ArtDir, fileName);
-            return LoadPath(path, decodeWidth);
+            return LoadPath(path, decodeWidth, hero);
         }
 
-        public static BitmapImage LoadPath(string path, int decodeWidth = 0)
+        public static BitmapImage LoadPath(string path, int decodeWidth = 0,
+            bool hero = false)
         {
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return null;
             string key = path + "|" + decodeWidth;
@@ -96,7 +153,7 @@ namespace Playdeck.Services
             {
                 CacheOrder.Remove(key);
                 CacheOrder.AddLast(key);
-                return cached;
+                return cached.Image;
             }
             try
             {
@@ -104,7 +161,6 @@ namespace Playdeck.Services
                 int width = decodeWidth;
                 if (width > 0)
                 {
-                    // Never decode wider than the file really is.
                     var decoder = BitmapDecoder.Create(uri,
                         BitmapCreateOptions.DelayCreation,
                         BitmapCacheOption.None);
@@ -118,14 +174,15 @@ namespace Playdeck.Services
                 bmp.UriSource = uri;
                 bmp.EndInit();
                 bmp.Freeze();
-                Cache[key] = bmp;
-                CacheOrder.AddLast(key);
-                while (Cache.Count > CacheLimit)
+                Cache[key] = new Entry
                 {
-                    string old = CacheOrder.First.Value;
-                    CacheOrder.RemoveFirst();
-                    Cache.Remove(old);
-                }
+                    Image = bmp,
+                    Bytes = (long)bmp.PixelWidth * bmp.PixelHeight * 4,
+                    Hero = hero,
+                };
+                CacheOrder.AddLast(key);
+                if (hero) Evict(true, HeroBudget, HeroLimit);
+                else Evict(false, TileBudget, int.MaxValue);
                 return bmp;
             }
             catch { return null; }
@@ -138,9 +195,11 @@ namespace Playdeck.Services
             int width = DecodeWidthFor(slot);
             string first = slot == "portrait" ? game.ArtPortrait
                 : slot == "hero" ? game.ArtHero : game.ArtWide;
-            var img = Load(first, width) ?? Load(game.ArtCustom, width)
-                ?? Load(game.ArtWide, width) ?? Load(game.ArtPortrait, width)
-                ?? Load(game.ArtHero, width);
+            bool hero = slot == "hero";
+            var img = Load(first, width, hero) ?? Load(game.ArtCustom, width, hero)
+                ?? Load(game.ArtWide, width, hero)
+                ?? Load(game.ArtPortrait, width, hero)
+                ?? Load(game.ArtHero, width, hero);
             return img;
         }
 

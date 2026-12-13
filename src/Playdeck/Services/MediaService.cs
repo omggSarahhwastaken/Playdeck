@@ -13,6 +13,7 @@ namespace Playdeck.Services
         public bool IsPlaying;
         public double PositionSeconds;
         public double DurationSeconds;
+        public bool CanSeek;
     }
 
     // Now playing from the Windows media controls (Spotify etc).
@@ -86,6 +87,8 @@ namespace Playdeck.Services
                     Artist = props.Artist ?? "",
                 };
                 var playback = _session.GetPlaybackInfo();
+                info.CanSeek = playback != null && playback.Controls != null
+                    && playback.Controls.IsPlaybackPositionEnabled;
                 info.IsPlaying = playback != null
                     && playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
                 var timeline = _session.GetTimelineProperties();
@@ -118,6 +121,17 @@ namespace Playdeck.Services
         public async Task PlayPauseAsync()
         {
             try { if (_session != null) await _session.TryTogglePlayPauseAsync(); } catch { }
+        }
+
+        public async Task SeekAsync(double seconds)
+        {
+            try
+            {
+                if (_session != null)
+                    await _session.TryChangePlaybackPositionAsync(
+                        TimeSpan.FromSeconds(Math.Max(0, seconds)).Ticks);
+            }
+            catch { }
         }
 
         public async Task NextAsync()

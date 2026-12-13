@@ -77,6 +77,7 @@ namespace Playdeck.Models
         public string BackgroundDim { get; set; } = "Medium";
         public string TileSize { get; set; } = "Medium";
         public bool StartWithWindows { get; set; } = true;
+        public bool KeepAwakeWhileDownloading { get; set; } = true;
         public string OnGameLaunch { get; set; } = "Minimize";
         public bool LaunchDefaultsMigrated { get; set; }
         public bool ShowVitals { get; set; } = true;

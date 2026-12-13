@@ -15,6 +15,7 @@ using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using System.Runtime.InteropServices;
+using System.Net.NetworkInformation;
 using System.Windows.Threading;
 using Playdeck.Models;
 using Playdeck.Services;
@@ -63,6 +64,22 @@ namespace Playdeck
         private bool _vitalsWired;
         private System.Windows.Forms.NotifyIcon _tray;
         private DateTime _lastTrim = DateTime.MinValue;
+        private readonly DispatcherTimer _downloadTimer = new DispatcherTimer();
+        private bool _keepAwakeHeld;
+        private int _infoSeq;
+        private CancellationTokenSource _infoCts;
+        private List<RobloxFriend> _friends = new List<RobloxFriend>();
+        private string _musicKey = "";
+        private bool _eqRunning;
+        private double _musicDuration;
+        private bool _musicCanSeek;
+        private long _pingMs = -1;
+        private DateTime _pingAt = DateTime.MinValue;
+        private bool _pingBusy;
+        private readonly DispatcherTimer _heroTimer = new DispatcherTimer();
+        private readonly DispatcherTimer _settleTimer = new DispatcherTimer();
+        private GameEntry _heroPending;
+        private int _crossfadeSeq;
 
         public MainWindow()
         {
@@ -74,6 +91,29 @@ namespace Playdeck
             BgLayer.RenderTransformOrigin = new Point(0.5, 0.5);
             _panTimer.Interval = TimeSpan.FromMilliseconds(33);
             _panTimer.Tick += (s2, e2) => StepParallax();
+            // Rapid switching should not decode every hero it
+            // passes. Only the game still picked after a beat
+            // gets its background decoded.
+            _heroTimer.Interval = TimeSpan.FromMilliseconds(120);
+            _heroTimer.Tick += (s2, e2) =>
+            {
+                _heroTimer.Stop();
+                if (_heroPending != null && _heroPending == _selected
+                    && IsActive)
+                {
+                    _bgFlip = !_bgFlip;
+                    Crossfade(BgA, BgB, ArtCache.For(_heroPending, "hero"));
+                }
+                _heroPending = null;
+            };
+            _settleTimer.Interval = TimeSpan.FromSeconds(2);
+            _settleTimer.Tick += (s2, e2) =>
+            {
+                _settleTimer.Stop();
+                if (!IsActive || _selected == null) return;
+                ArtCache.Trim(_selected.ArtHero);
+                TrimWorkingSet(force: true);
+            };
             MouseMove += Window_MouseMove;
             OpenOnPrimaryMonitor();
             _data = Store.Load();
@@ -92,6 +132,7 @@ namespace Playdeck
             SetupTray();
             Closed += (s, e) =>
             {
+                ReleaseKeepAwake();
                 if (_tray != null)
                 {
                     _tray.Visible = false;
@@ -159,6 +200,10 @@ namespace Playdeck
                 RenderExpanded();
             });
             _tracker.Start();
+            _downloadTimer.Interval = TimeSpan.FromSeconds(60);
+            _downloadTimer.Tick += (s2, e2) => CheckDownloads();
+            _downloadTimer.Start();
+            CheckDownloads();
 
             if (!_data.Settings.VitalsDefaultMigrated)
             {
@@ -397,8 +442,11 @@ namespace Playdeck
         {
             if (game == null) return;
             _selected = game;
-            _bgFlip = !_bgFlip;
-            Crossfade(BgA, BgB, ArtCache.For(game, "hero"));
+            _heroPending = game;
+            _heroTimer.Stop();
+            _heroTimer.Start();
+            _settleTimer.Stop();
+            _settleTimer.Start();
             UpdateMeta(game);
             ApplySelectionStyle();
         }
@@ -511,7 +559,7 @@ namespace Playdeck
             }
             SearchBox.BorderBrush = AccentBrush();
             SearchBox.CaretBrush = AccentBrush();
-            MusicArt.Effect = new DropShadowEffect
+            MusicArtBorder.Effect = new DropShadowEffect
             {
                 Color = AccentValue(),
                 BlurRadius = 20,
@@ -573,12 +621,20 @@ namespace Playdeck
                 new DoubleAnimation(show.Opacity, 1, TimeSpan.FromSeconds(0.5)));
             var fadeOut = new DoubleAnimation(hide.Opacity, 0,
                 TimeSpan.FromSeconds(0.5));
-            fadeOut.Completed += (s, e) =>
-            {
-                // Only the visible hero stays in memory.
-                if (hide.Opacity < 0.05) hide.Source = null;
-            };
             hide.BeginAnimation(OpacityProperty, fadeOut);
+            int seq = ++_crossfadeSeq;
+            var clear = new DispatcherTimer
+                { Interval = TimeSpan.FromMilliseconds(560) };
+            clear.Tick += (s, e) =>
+            {
+                clear.Stop();
+                // Only the visible hero stays in memory. Timer, not
+                // animation Completed, because a replaced animation
+                // never raises Completed and kept the old bitmap.
+                if (seq == _crossfadeSeq && hide.Opacity < 0.05)
+                    hide.Source = null;
+            };
+            clear.Start();
             var zoom = new DoubleAnimation(1.03, 1.09, TimeSpan.FromSeconds(20))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
@@ -669,12 +725,15 @@ namespace Playdeck
         // running either way.
         private void GoIdle()
         {
+            _heroTimer.Stop();
+            _settleTimer.Stop();
             _panTimer.Stop();
             _clockTimer?.Stop();
             _mediaTimer?.Stop();
             _padTimer?.Stop();
             _vitalsTimer.Stop();
             _friendsTimer.Stop();
+            StopEq();
             _bgZoom.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             _bgZoom.BeginAnimation(ScaleTransform.ScaleYProperty, null);
             TrimWorkingSet();
@@ -689,7 +748,9 @@ namespace Playdeck
             BgB.Source = null;
             BgBlur.Source = null;
             _blurSource = null;
-            MusicArt.Source = null;
+            MusicArtBrush.ImageSource = null;
+            MusicBackdrop.Source = null;
+            _musicKey = "";
             CapsuleStrip.Children.Clear();
             ExpandedCards.Children.Clear();
             RailPanel.Children.Clear();
@@ -708,6 +769,8 @@ namespace Playdeck
             if (_data.Settings.ShowVitals) _vitalsTimer.Start();
             if (_roblox.IsLoggedIn) _friendsTimer.Start();
             UpdateClock();
+            if (MusicPanel.Visibility == Visibility.Visible)
+                _ = _media.RefreshAsync();
             if (_artReleased)
             {
                 _artReleased = false;
@@ -778,9 +841,11 @@ namespace Playdeck
         [DllImport("kernel32.dll")]
         private static extern IntPtr GetCurrentProcess();
 
-        private void TrimWorkingSet()
+        private void TrimWorkingSet(bool force = false)
         {
-            if (DateTime.UtcNow - _lastTrim < TimeSpan.FromSeconds(5)) return;
+            if (!force
+                && DateTime.UtcNow - _lastTrim < TimeSpan.FromSeconds(5))
+                return;
             _lastTrim = DateTime.UtcNow;
             try
             {
@@ -799,6 +864,104 @@ namespace Playdeck
                 : minutes < 60 ? "LAST TWO WEEKS: " + Math.Round(minutes) + " MIN"
                 : "LAST TWO WEEKS: " + (minutes / 60).ToString("0.0") + " HRS";
             HeroSub.Text = string.Join("\u2009", span.ToCharArray());
+            RenderHeroFriends(game);
+            _ = LoadGameInfoAsync(game);
+        }
+
+        private async Task LoadGameInfoAsync(GameEntry game)
+        {
+            int seq = ++_infoSeq;
+            _infoCts?.Cancel();
+            _infoCts = new CancellationTokenSource();
+            var cancel = _infoCts.Token;
+            HeroDesc.Text = "";
+            HeroLive.Text = "";
+            HeroDesc.Visibility = Visibility.Collapsed;
+            HeroLive.Visibility = Visibility.Collapsed;
+            if (game.RobloxPlaceId <= 0 && game.RobloxUniverseId <= 0
+                && game.SteamAppId <= 0)
+                return;
+            try
+            {
+                // Small pause so fast hovering does not spam requests.
+                await Task.Delay(350, cancel);
+                var info = await GameInfo.GetAsync(game, cancel);
+                if (seq != _infoSeq || _selected != game || !IsActive)
+                    return;
+                HeroDesc.Text = info.Description;
+                HeroLive.Text = info.LiveLine;
+                bool expanded = ExpandedPanel.Visibility == Visibility.Visible;
+                HeroDesc.Visibility = !expanded
+                    && !string.IsNullOrEmpty(info.Description)
+                    ? Visibility.Visible : Visibility.Collapsed;
+                HeroLive.Visibility = !expanded
+                    && !string.IsNullOrEmpty(info.LiveLine)
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+            catch { }
+        }
+
+        private void RenderHeroFriends(GameEntry game)
+        {
+            HeroFriends.Children.Clear();
+            HeroFriends.Visibility = Visibility.Collapsed;
+            if (!_roblox.IsLoggedIn || game.RobloxPlaceId <= 0
+                && game.RobloxUniverseId <= 0)
+                return;
+            var here = _friends.Where(f => f.PresenceType == 2
+                && ((game.RobloxPlaceId > 0 && f.PlaceId == game.RobloxPlaceId)
+                    || (game.RobloxUniverseId > 0
+                        && f.UniverseId == game.RobloxUniverseId)))
+                .ToList();
+            if (here.Count == 0) return;
+            HeroFriends.Children.Add(new TextBlock
+            {
+                Text = "Friends here:",
+                FontSize = 16,
+                Foreground = new SolidColorBrush(
+                    Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(2, 0, 10, 0),
+            });
+            foreach (var friend in here.Take(4))
+            {
+                var captured = friend;
+                var button = new Button
+                {
+                    Content = string.IsNullOrEmpty(friend.DisplayName)
+                        ? friend.Username : friend.DisplayName,
+                    Style = (Style)FindResource("GhostButton"),
+                    FontSize = 16,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = AccentBrush(),
+                    Padding = new Thickness(6, 3, 6, 3),
+                    Margin = new Thickness(0, 0, 6, 0),
+                    ToolTip = "Join their server",
+                };
+                button.Click += (s2, e2) =>
+                {
+                    if (!string.IsNullOrEmpty(captured.GameId))
+                        LaunchRobloxPlace(game.RobloxPlaceId, captured.GameId);
+                    else
+                    {
+                        ShowToast("Joining " + game.Name
+                            + " (their exact server was not shared)");
+                        LaunchGame(game);
+                    }
+                };
+                HeroFriends.Children.Add(button);
+            }
+            if (here.Count > 4)
+                HeroFriends.Children.Add(new TextBlock
+                {
+                    Text = "+" + (here.Count - 4) + " more",
+                    FontSize = 16,
+                    Foreground = new SolidColorBrush(
+                        Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            if (ExpandedPanel.Visibility != Visibility.Visible)
+                HeroFriends.Visibility = Visibility.Visible;
         }
 
         private void RenderCapsules()
@@ -986,6 +1149,15 @@ namespace Playdeck
             MoveTo(TileRow, new Thickness(346, expanded ? 116 : 200, 0, 0));
             MoveTo(MetaPanel, new Thickness(346, expanded ? 540 : 628, 0, 0));
             MoveTo(ExpandedPanel, new Thickness(346, 664, 40, 0));
+            // Description, live line and friends only fit with the
+            // row collapsed. Expanded bands stay clear without them.
+            var infoVis = expanded ? Visibility.Collapsed : Visibility.Visible;
+            HeroDesc.Visibility = string.IsNullOrEmpty(HeroDesc.Text)
+                ? Visibility.Collapsed : infoVis;
+            HeroLive.Visibility = string.IsNullOrEmpty(HeroLive.Text)
+                ? Visibility.Collapsed : infoVis;
+            HeroFriends.Visibility = HeroFriends.Children.Count == 0
+                ? Visibility.Collapsed : infoVis;
         }
 
         private void MoveTo(FrameworkElement el, Thickness target)
@@ -1160,6 +1332,26 @@ namespace Playdeck
             }
             GameMenuContent.Children.Add(GameMenuItem("Play", () =>
             { HideGameMenu(); LaunchGame(game); }));
+            if (game.RobloxPlaceId > 0)
+            {
+                GameMenuContent.Children.Add(GameMenuItem("Servers", () =>
+                { HideGameMenu(); ShowServers(game); }));
+                GameMenuContent.Children.Add(GameMenuItem("Copy game link", () =>
+                {
+                    HideGameMenu();
+                    CopyLink("https://www.roblox.com/games/"
+                        + game.RobloxPlaceId);
+                }));
+            }
+            else if (game.SteamAppId > 0)
+            {
+                GameMenuContent.Children.Add(GameMenuItem("Copy store link", () =>
+                {
+                    HideGameMenu();
+                    CopyLink("https://store.steampowered.com/app/"
+                        + game.SteamAppId + "/");
+                }));
+            }
             GameMenuContent.Children.Add(GameMenuItem(
                 game.Favorite ? "Remove from Favorites" : "Favorite", () =>
             {
@@ -1215,6 +1407,17 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.5"] = new[]
+            {
+                "PC stays awake while Steam or Epic is downloading",
+                "Right click a game to copy its link",
+                "Game description and player count under the name",
+                "Friends playing the picked game show up, click to join them",
+                "Servers list on Roblox games, join the exact server",
+                "Ping in the vitals corner",
+                "Music player looks alive now, with seek and times",
+                "Switching games uses way less memory now",
+            },
             ["0.2.4"] = new[]
             {
                 "bug fixes and optimization",
@@ -2955,6 +3158,8 @@ namespace Playdeck
                 }
                 FriendsLoginButton.Visibility = Visibility.Collapsed;
                 var friends = await _roblox.GetFriendsAsync(_roblox.CurrentUser.Id);
+                _friends = friends;
+                if (_selected != null) RenderHeroFriends(_selected);
                 int online = friends.Count(f => f.PresenceType > 0);
                 FriendsBadgeText.Text = online.ToString();
                 FriendsBadge.Visibility = online > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -3159,6 +3364,15 @@ namespace Playdeck
             SettingsList.Children.Add(SettingRow("Start with Windows",
                 OnOff(st.StartWithWindows),
                 () => { st.StartWithWindows = !st.StartWithWindows; SetStartWithWindows(st.StartWithWindows); SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Keep awake while downloading",
+                OnOff(st.KeepAwakeWhileDownloading),
+                () =>
+                {
+                    st.KeepAwakeWhileDownloading =
+                        !st.KeepAwakeWhileDownloading;
+                    SaveSettings();
+                    CheckDownloads();
+                }));
             SettingsList.Children.Add(SettingRow("When a game launches",
                 st.OnGameLaunch,
                 () => { st.OnGameLaunch = Cycle(st.OnGameLaunch, "Stay open", "Minimize", "Close Playdeck"); SaveSettings(); }));
@@ -3319,9 +3533,12 @@ namespace Playdeck
                 uint ram = GlobalMemoryStatusEx(ref mem) ? mem.MemoryLoad : 0;
                 string gpu = GpuUtilization();
                 VitalsText.Inlines.Clear();
+                RefreshPing();
+                string ping = _pingMs >= 0
+                    ? "   PING " + _pingMs + "ms" : "";
                 VitalsText.Inlines.Add(new Run(
                     "CPU " + Math.Round(Math.Clamp(cpu, 0, 100))
-                    + "%   " + gpu + "   RAM " + ram + "%"));
+                    + "%   " + gpu + "   RAM " + ram + "%" + ping));
                 string disk = DiskWarning();
                 if (!string.IsNullOrEmpty(disk))
                     VitalsText.Inlines.Add(new Run("   " + disk)
@@ -3559,41 +3776,372 @@ namespace Playdeck
             }
         }
 
+        private void CopyLink(string link)
+        {
+            try
+            {
+                Clipboard.SetText(link);
+                ShowToast("Link copied.");
+            }
+            catch { ShowToast("Could not copy the link."); }
+        }
+
+        private string _serverSort = "Emptiest";
+
+        private void ShowServers(GameEntry game)
+        {
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle(game.Name + " servers"));
+                var sortRow = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Margin = new Thickness(0, 0, 0, 16),
+                };
+                foreach (string sort in new[]
+                    { "Emptiest", "Fullest", "Lowest ping" })
+                {
+                    var captured = sort;
+                    var button = new Button
+                    {
+                        Content = sort,
+                        Padding = new Thickness(16, 8, 16, 8),
+                        Margin = new Thickness(0, 0, 10, 0),
+                    };
+                    if (sort == _serverSort)
+                        button.Style = (Style)FindResource("AccentButton");
+                    button.Click += (s2, e2) =>
+                    {
+                        _serverSort = captured;
+                        ShowServers(game);
+                    };
+                    sortRow.Children.Add(button);
+                }
+                var refresh = new Button
+                {
+                    Content = "Refresh",
+                    Padding = new Thickness(16, 8, 16, 8),
+                };
+                refresh.Click += (s2, e2) => ShowServers(game);
+                sortRow.Children.Add(refresh);
+                panel.Children.Add(sortRow);
+                var status = DialogBody("Loading servers...");
+                panel.Children.Add(status);
+                var list = new StackPanel();
+                panel.Children.Add(list);
+                panel.Children.Add(DialogButtons(
+                    ("Close", false, (Action)(() => CloseDialog(false)))));
+                _ = LoadServersAsync(game, status, list);
+            });
+        }
+
+        private async Task LoadServersAsync(GameEntry game,
+            TextBlock status, StackPanel list)
+        {
+            try
+            {
+                int sortOrder = _serverSort == "Emptiest" ? 1 : 2;
+                var servers = await GameInfo.ServersAsync(
+                    game.RobloxPlaceId, sortOrder, CancellationToken.None);
+                if (_serverSort == "Lowest ping")
+                    servers = servers
+                        .OrderBy(sv => sv.Ping < 0 ? double.MaxValue : sv.Ping)
+                        .ToList();
+                if (DialogOverlay.Visibility != Visibility.Visible) return;
+                if (servers.Count == 0)
+                {
+                    status.Text = "No public servers right now.";
+                    return;
+                }
+                status.Text = servers.Count + " public servers. "
+                    + "Pick one to join it.";
+                foreach (var server in servers.Take(30))
+                {
+                    var captured = server;
+                    string label = server.Playing + " / " + server.MaxPlayers
+                        + " players"
+                        + (server.Ping >= 0
+                            ? "   ·   " + Math.Round(server.Ping) + " ms ping"
+                            : "")
+                        + (server.MaxPlayers > 0
+                            && server.Playing >= server.MaxPlayers
+                            ? "   ·   full" : "");
+                    var button = new Button
+                    {
+                        Content = label,
+                        HorizontalContentAlignment = HorizontalAlignment.Left,
+                        Padding = new Thickness(18, 12, 18, 12),
+                        Margin = new Thickness(0, 0, 0, 8),
+                        FontSize = 17,
+                    };
+                    button.Click += (s2, e2) =>
+                    {
+                        CloseDialog(false);
+                        LaunchRobloxPlace(game.RobloxPlaceId, captured.Id);
+                    };
+                    list.Children.Add(button);
+                }
+                var items = new List<Button>();
+                CollectButtons(DialogContent, items);
+                items.FirstOrDefault()?.Focus();
+            }
+            catch
+            {
+                status.Text = "Could not load servers. "
+                    + "Check your connection and refresh.";
+            }
+        }
+
+        // Keep the PC awake only while a download is actually
+        // moving. Checked once a minute, tray included, because
+        // downloads run in the background. Cheap file reads.
+        [DllImport("kernel32.dll")]
+        private static extern uint SetThreadExecutionState(uint flags);
+
+        private void CheckDownloads()
+        {
+            try
+            {
+                bool active = _data.Settings.KeepAwakeWhileDownloading
+                    && Scanner.DownloadActive();
+                if (active && !_keepAwakeHeld)
+                {
+                    // ES_CONTINUOUS | ES_SYSTEM_REQUIRED
+                    SetThreadExecutionState(0x80000000 | 0x00000001);
+                    _keepAwakeHeld = true;
+                }
+                else if (!active && _keepAwakeHeld)
+                {
+                    ReleaseKeepAwake();
+                }
+            }
+            catch { }
+        }
+
+        private void ReleaseKeepAwake()
+        {
+            if (!_keepAwakeHeld) return;
+            _keepAwakeHeld = false;
+            try { SetThreadExecutionState(0x80000000); }
+            catch { }
+        }
+
+        // Ping for the vitals corner. Only while focused, vitals
+        // timer drives it, so it stops idle and in the tray.
+        private void RefreshPing()
+        {
+            if (_pingBusy || !IsActive) return;
+            if ((DateTime.UtcNow - _pingAt).TotalSeconds < 5) return;
+            _pingAt = DateTime.UtcNow;
+            _pingBusy = true;
+            _ = Task.Run(async () =>
+            {
+                long result = -1;
+                try
+                {
+                    using var ping = new Ping();
+                    var reply = await ping.SendPingAsync("1.1.1.1", 1500);
+                    if (reply.Status == IPStatus.Success)
+                        result = reply.RoundtripTime;
+                }
+                catch { }
+                if (result < 0)
+                {
+                    try
+                    {
+                        string gateway = System.Net.NetworkInformation
+                            .NetworkInterface.GetAllNetworkInterfaces()
+                            .Where(n => n.OperationalStatus
+                                == OperationalStatus.Up)
+                            .SelectMany(n => n.GetIPProperties()
+                                .GatewayAddresses)
+                            .Select(g => g.Address.ToString())
+                            .FirstOrDefault(a => a.Contains("."));
+                        if (!string.IsNullOrEmpty(gateway))
+                        {
+                            using var ping = new Ping();
+                            var reply = await ping.SendPingAsync(
+                                gateway, 1500);
+                            if (reply.Status == IPStatus.Success)
+                                result = reply.RoundtripTime;
+                        }
+                    }
+                    catch { }
+                }
+                Dispatcher.Invoke(() =>
+                {
+                    _pingMs = result;
+                    _pingBusy = false;
+                });
+            });
+        }
+
         private void UpdateMusic(NowPlaying info)
         {
             if (!_data.Settings.ShowMusic || info == null
                 || string.IsNullOrEmpty(info.Title))
             {
                 MusicPanel.Visibility = Visibility.Collapsed;
+                StopEq();
                 return;
             }
             MusicPanel.Visibility = Visibility.Visible;
-            MusicTitle.Text = info.Title;
-            MusicArtist.Text = info.Artist;
+            _musicDuration = info.DurationSeconds;
+            _musicCanSeek = info.CanSeek;
+            string key = info.Title + "|" + info.Artist + "|"
+                + (info.Thumbnail?.Length ?? 0);
+            if (key != _musicKey)
+            {
+                _musicKey = key;
+                MusicTitle.Text = info.Title;
+                MusicArtist.Text = info.Artist;
+                ResetMarquee(MusicTitle);
+                ResetMarquee(MusicArtist);
+                if (info.Thumbnail != null && info.Thumbnail.Length > 0)
+                {
+                    try
+                    {
+                        var bmp = new BitmapImage();
+                        bmp.BeginInit();
+                        bmp.CacheOption = BitmapCacheOption.OnLoad;
+                        bmp.DecodePixelWidth = 160;
+                        bmp.StreamSource = new MemoryStream(info.Thumbnail);
+                        bmp.EndInit();
+                        bmp.Freeze();
+                        MusicArtBrush.ImageSource = bmp;
+                        // Tiny copy stretched back up reads as blur.
+                        var small = new TransformedBitmap(bmp,
+                            new ScaleTransform(0.08, 0.08));
+                        small.Freeze();
+                        MusicBackdrop.Source = small;
+                    }
+                    catch { }
+                }
+                else
+                {
+                    MusicArtBrush.ImageSource = null;
+                    MusicBackdrop.Source = null;
+                }
+            }
             MusicPlayPauseIcon.Data = Geometry.Parse(info.IsPlaying
                 ? "M5,3 H10 V21 H5 Z M14,3 H19 V21 H14 Z"
                 : "M7,3 L20,12 L7,21 Z");
             double fraction = info.DurationSeconds > 0
                 ? Math.Clamp(info.PositionSeconds / info.DurationSeconds, 0, 1) : 0;
-            MusicProgress.Width = 62 * fraction;
-            if (info.Thumbnail != null && info.Thumbnail.Length > 0)
+            double track = MusicProgressTrack.ActualWidth > 10
+                ? MusicProgressTrack.ActualWidth : 234;
+            MusicProgress.Width = track * fraction;
+            MusicElapsed.Text = FormatTime(info.PositionSeconds);
+            MusicTotal.Text = info.DurationSeconds > 0
+                ? FormatTime(info.DurationSeconds) : "";
+            if (info.IsPlaying && IsActive) StartEq();
+            else StopEq();
+        }
+
+        private static string FormatTime(double seconds)
+        {
+            var t = TimeSpan.FromSeconds(Math.Max(0, seconds));
+            return t.TotalHours >= 1
+                ? t.ToString(@"h\:mm\:ss") : t.ToString(@"m\:ss");
+        }
+
+        private void StartEq()
+        {
+            if (_eqRunning) return;
+            _eqRunning = true;
+            var bars = new[] { Eq1, Eq2, Eq3, Eq4 };
+            double[] speeds = { 0.42, 0.31, 0.53, 0.37 };
+            for (int i = 0; i < bars.Length; i++)
             {
-                try
+                var scale = new ScaleTransform(1, 0.35);
+                bars[i].RenderTransform = scale;
+                bars[i].RenderTransformOrigin = new Point(0.5, 1);
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty,
+                    new DoubleAnimation(0.25, 1,
+                        TimeSpan.FromSeconds(speeds[i]))
+                    {
+                        AutoReverse = true,
+                        RepeatBehavior = RepeatBehavior.Forever,
+                        EasingFunction = new SineEase
+                            { EasingMode = EasingMode.EaseInOut },
+                    });
+            }
+        }
+
+        private void StopEq()
+        {
+            _eqRunning = false;
+            foreach (var bar in new[] { Eq1, Eq2, Eq3, Eq4 })
+            {
+                if (bar.RenderTransform is ScaleTransform scale)
                 {
-                    var bmp = new BitmapImage();
-                    bmp.BeginInit();
-                    bmp.CacheOption = BitmapCacheOption.OnLoad;
-                    bmp.StreamSource = new MemoryStream(info.Thumbnail);
-                    bmp.EndInit();
-                    bmp.Freeze();
-                    MusicArt.Source = bmp;
+                    scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+                    scale.ScaleY = 0.25;
                 }
-                catch { }
             }
-            else
-            {
-                MusicArt.Source = null;
-            }
+        }
+
+        private void ResetMarquee(TextBlock text)
+        {
+            text.RenderTransform = new TranslateTransform();
+        }
+
+        private void MarqueeHover(TextBlock text, Canvas clip)
+        {
+            text.Measure(new Size(double.PositiveInfinity,
+                double.PositiveInfinity));
+            double overflow = text.DesiredSize.Width - clip.ActualWidth;
+            if (overflow <= 4) return;
+            var move = new TranslateTransform();
+            text.RenderTransform = move;
+            move.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(0, -overflow - 8,
+                    TimeSpan.FromSeconds(Math.Max(1.2, overflow / 45)))
+                {
+                    BeginTime = TimeSpan.FromSeconds(0.35),
+                    EasingFunction = new SineEase
+                        { EasingMode = EasingMode.EaseInOut },
+                });
+        }
+
+        private void MusicTitle_MouseEnter(object sender, MouseEventArgs e)
+            => MarqueeHover(MusicTitle, MusicTitleClip);
+
+        private void MusicTitle_MouseLeave(object sender, MouseEventArgs e)
+            => ResetMarquee(MusicTitle);
+
+        private void MusicArtist_MouseEnter(object sender, MouseEventArgs e)
+            => MarqueeHover(MusicArtist, MusicArtistClip);
+
+        private void MusicArtist_MouseLeave(object sender, MouseEventArgs e)
+            => ResetMarquee(MusicArtist);
+
+        private void MusicControl_MouseEnter(object sender, MouseEventArgs e)
+        {
+            if (sender is Button button
+                && button.Content is System.Windows.Shapes.Path path)
+                path.Fill = AccentBrush();
+        }
+
+        private void MusicControl_MouseLeave(object sender, MouseEventArgs e)
+        {
+            if (sender is Button button
+                && button.Content is System.Windows.Shapes.Path path)
+                path.Fill = Brushes.White;
+        }
+
+        private async void MusicProgress_Click(object sender,
+            MouseButtonEventArgs e)
+        {
+            if (!_musicCanSeek || _musicDuration <= 0) return;
+            double width = MusicProgressTrack.ActualWidth;
+            if (width <= 0) return;
+            double fraction = Math.Clamp(
+                e.GetPosition(MusicProgressTrack).X / width, 0, 1);
+            MusicProgress.Width = width * fraction;
+            MusicElapsed.Text = FormatTime(_musicDuration * fraction);
+            await _media.SeekAsync(_musicDuration * fraction);
+            await _media.RefreshAsync();
         }
 
         private async void MusicPrev_Click(object sender, RoutedEventArgs e)

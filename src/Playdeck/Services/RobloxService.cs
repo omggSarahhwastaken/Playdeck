@@ -35,6 +35,7 @@ namespace Playdeck.Services
         public int PresenceType;
         public string LastLocation = "";
         public long PlaceId;
+        public long UniverseId;
         public string GameId = "";
         public string AvatarUrl = "";
     }
@@ -357,6 +358,7 @@ namespace Playdeck.Services
                     f.PresenceType = (int)L(p, "userPresenceType");
                     f.LastLocation = S(p, "lastLocation");
                     f.PlaceId = L(p, "placeId");
+                    f.UniverseId = L(p, "universeId");
                     f.GameId = S(p, "gameId");
                 }
             }
