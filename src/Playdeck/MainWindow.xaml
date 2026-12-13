@@ -77,7 +77,7 @@
             <Rectangle x:Name="BgDimExtra" Fill="#0A0E13" Opacity="0"/>
 
             <!-- top bar -->
-            <Button x:Name="MenuButton" Style="{StaticResource GhostButton}"
+            <Button x:Name="MenuButton" Style="{StaticResource GhostButton}" Panel.ZIndex="60"
                     HorizontalAlignment="Left" VerticalAlignment="Top"
                     Margin="28,24,0,0" Padding="10" Click="MenuButton_Click"
                     ToolTip="Menu">
@@ -85,7 +85,7 @@
                       StrokeThickness="2.5" Width="28" Height="26"/>
             </Button>
 
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+            <StackPanel x:Name="TopBar" Panel.ZIndex="60" Orientation="Horizontal" HorizontalAlignment="Right"
                         VerticalAlignment="Top" Margin="0,26,40,0">
                 <TextBox x:Name="SearchBox" Width="0" Opacity="0" Margin="0,0,14,0"
                          VerticalAlignment="Center" TextChanged="SearchBox_TextChanged"
@@ -201,7 +201,7 @@
                     BorderThickness="1" CornerRadius="12" Visibility="Collapsed"
                     ClipToBounds="True">
                 <Border.Clip>
-                    <RectangleGeometry Rect="0,0,262,152" RadiusX="12" RadiusY="12"/>
+                    <RectangleGeometry Rect="0,0,262,140" RadiusX="12" RadiusY="12"/>
                 </Border.Clip>
                 <Border.Effect>
                     <DropShadowEffect BlurRadius="28" ShadowDepth="6"
@@ -210,7 +210,7 @@
                 <Grid>
                     <Image x:Name="MusicBackdrop" Stretch="UniformToFill" Opacity="0.4"/>
                     <Border Background="#A60A0E13"/>
-                    <Grid Margin="12,10,12,10">
+                    <Grid Margin="12,8,12,8">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -279,7 +279,7 @@
                             </Button>
                             <Button Style="{StaticResource GhostButton}" Padding="2" Margin="10,0"
                                     Click="MusicPlayPause_Click" ToolTip="Pause">
-                                <Grid Width="38" Height="38">
+                                <Grid Width="34" Height="34">
                                     <Ellipse Fill="{DynamicResource AccentBrush}"/>
                                     <Path x:Name="MusicPlayPauseIcon"
                                           Data="M5,3 H10 V21 H5 Z M14,3 H19 V21 H14 Z"
@@ -298,7 +298,7 @@
                             </Button>
                         </StackPanel>
                         <Grid x:Name="MusicProgressTrack" Grid.Row="2" Height="12"
-                              Margin="2,6,2,0" Background="Transparent"
+                              Margin="2,4,2,0" Background="Transparent"
                               Cursor="Hand" MouseLeftButtonDown="MusicProgress_Click">
                             <Border Height="5" Background="#59FFFFFF" CornerRadius="3"
                                     VerticalAlignment="Center"/>
