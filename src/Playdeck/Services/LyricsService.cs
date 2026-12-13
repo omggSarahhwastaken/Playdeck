@@ -11,18 +11,10 @@ using System.Threading.Tasks;
 
 namespace Playdeck.Services
 {
-    public class LyricWord
-    {
-        public double Time;
-        public string Text = "";
-    }
-
     public class LyricLine
     {
         public double Time;
         public string Text = "";
-        // Only set when the LRC has <mm:ss.xx> word tags.
-        public List<LyricWord> Words;
     }
 
     // Synced lyrics from LRCLIB, cached on disk per track.
@@ -152,7 +144,6 @@ namespace Playdeck.Services
                 if (matches.Count == 0) continue;
                 string body = stamp.Replace(raw, "");
                 string text = wordStamp.Replace(body, "").Trim();
-                var words = ParseWords(body, wordStamp);
                 foreach (Match m in matches)
                 {
                     double time = int.Parse(m.Groups[1].Value) * 60
@@ -162,7 +153,6 @@ namespace Playdeck.Services
                     {
                         Time = time,
                         Text = text,
-                        Words = words,
                     });
                 }
             }
@@ -170,29 +160,5 @@ namespace Playdeck.Services
             return lines;
         }
 
-        // Enhanced LRC: <00:12.34>word <00:12.80>word ...
-        private static List<LyricWord> ParseWords(string body, Regex stamp)
-        {
-            var matches = stamp.Matches(body);
-            if (matches.Count == 0) return null;
-            var words = new List<LyricWord>();
-            for (int i = 0; i < matches.Count; i++)
-            {
-                int start = matches[i].Index + matches[i].Length;
-                int end = i + 1 < matches.Count
-                    ? matches[i + 1].Index : body.Length;
-                string text = body.Substring(start, end - start);
-                if (words.Count == 0) text = text.TrimStart();
-                if (string.IsNullOrWhiteSpace(text)) continue;
-                double time = int.Parse(matches[i].Groups[1].Value) * 60
-                    + double.Parse(matches[i].Groups[2].Value,
-                        CultureInfo.InvariantCulture);
-                words.Add(new LyricWord { Time = time, Text = text });
-            }
-            if (words.Count > 0)
-                words[words.Count - 1].Text =
-                    words[words.Count - 1].Text.TrimEnd();
-            return words.Count > 0 ? words : null;
-        }
     }
 }
