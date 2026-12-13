@@ -38,6 +38,8 @@ namespace Playdeck
             new Dictionary<GameEntry, StackPanel>();
         private readonly DispatcherTimer _toastTimer = new DispatcherTimer();
         private readonly DispatcherTimer _friendsTimer = new DispatcherTimer();
+        private readonly DispatcherTimer _vitalsTimer = new DispatcherTimer();
+        private long _cpuIdle, _cpuKernel, _cpuUser;
 
         public MainWindow()
         {
@@ -86,8 +88,10 @@ namespace Playdeck
 
             var ordered = OrderedGames();
             if (ordered.Count > 0) _selected = ordered[0];
+            ApplySettings();
             RenderAll();
-            PlayIntro();
+            if (_data.Settings.IntroOnLaunch) PlayIntro();
+            else EndIntro();
 
             await RestoreLoginAsync();
             await FetchMissingArtAsync();
@@ -119,7 +123,8 @@ namespace Playdeck
                 await RefreshFriendsAsync();
             }
             UpdateMenuStatus();
-            _ = CheckForUpdateAsync(manual: false);
+            if (_data.Settings.CheckUpdatesOnLaunch)
+                _ = CheckForUpdateAsync(manual: false);
         }
 
         private async Task CheckForUpdateAsync(bool manual)
@@ -152,7 +157,8 @@ namespace Playdeck
 
         private void UpdateClock()
         {
-            ClockText.Text = DateTime.Now.ToString("h:mm tt");
+            ClockText.Text = DateTime.Now.ToString(
+                _data.Settings.Clock24 ? "HH:mm" : "h:mm tt");
         }
 
 
@@ -234,7 +240,8 @@ namespace Playdeck
             EmptyPanel.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             TileRow.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             MetaPanel.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
-            RailPanel.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
+            RailPanel.Visibility = empty || !_data.Settings.ShowRail
+                ? Visibility.Collapsed : Visibility.Visible;
             if (empty) ExpandedPanel.Visibility = Visibility.Collapsed;
 
             if (!empty)
@@ -270,9 +277,9 @@ namespace Playdeck
                 if (pair.Key == _selected)
                 {
                     tile.BorderBrush = new SolidColorBrush(Color.FromRgb(0x8B, 0x5C, 0xF6));
-                    double left = 330 + i * 420;
-                    double grow = 400 * 0.38;
-                    double lo = Math.Max(0, (left + 400 + grow - 1900) / grow);
+                    double left = 330 + i * (TileW + 20);
+                    double grow = TileW * 0.38;
+                    double lo = Math.Max(0, (left + TileW + grow - 1900) / grow);
                     double hi = Math.Min(1, (left - 320) / grow);
                     double origin = Math.Max(lo, Math.Min(hi, 0.5));
                     GrowTile(tile, 1.38, origin);
@@ -319,7 +326,11 @@ namespace Playdeck
 
         private bool PanelOpen =>
             MenuPanel.Visibility == Visibility.Visible
-            || FriendsPanel.Visibility == Visibility.Visible;
+            || FriendsPanel.Visibility == Visibility.Visible
+            || SettingsPanel.Visibility == Visibility.Visible;
+
+        private double TileW => _data.Settings.TileSize == "Small" ? 340
+            : _data.Settings.TileSize == "Large" ? 460 : 400;
 
         // Grow the hovered tile in place. Transform only, so neighbors
         // never move and the strip never scrolls.
@@ -381,7 +392,7 @@ namespace Playdeck
             var ordered = OrderedGames();
             if (ordered.Count == 0) return;
             int start = ((_stripOffset % ordered.Count) + ordered.Count) % ordered.Count;
-            int shown = Math.Min(5, ordered.Count);
+            int shown = Math.Min((int)(1590 / (TileW + 20)) + 1, ordered.Count);
             for (int i = 0; i < shown; i++)
             {
                 var game = ordered[(start + i) % ordered.Count];
@@ -396,8 +407,8 @@ namespace Playdeck
         {
             var border = new Border
             {
-                Width = 400,
-                Height = 225,
+                Width = TileW,
+                Height = TileW * 9 / 16,
                 Margin = new Thickness(0, 0, 20, 0),
                 Background = new SolidColorBrush(Color.FromRgb(0x17, 0x1D, 0x25)),
                 BorderBrush = Brushes.Transparent,
@@ -679,6 +690,7 @@ namespace Playdeck
                 game.LastPlayedUtc = DateTime.UtcNow;
                 Store.Save(_data);
                 ShowToast("Starting " + game.Name);
+                AfterLaunch();
             }
             catch (Exception ex)
             {
@@ -695,6 +707,7 @@ namespace Playdeck
                     url += "&gameInstanceId=" + gameInstanceId;
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
                 ShowToast("Joining game");
+                AfterLaunch();
             }
             catch (Exception ex)
             {
@@ -769,16 +782,15 @@ namespace Playdeck
                 {
                     ClosePanel(MenuPanel);
                     ClosePanel(FriendsPanel);
+                    ClosePanel(SettingsPanel);
                 }
-                else if (MenuPanel.Visibility == Visibility.Visible
-                    && (e.Key == Key.Up || e.Key == Key.Down))
+                else if (e.Key == Key.Up || e.Key == Key.Down)
                 {
                     MoveMenuFocus(e.Key == Key.Down ? 1 : -1);
                 }
-                else if (e.Key == Key.Enter
-                    && MenuPanel.Visibility == Visibility.Visible)
+                else if (e.Key == Key.Enter)
                 {
-                    MenuItems().FirstOrDefault(b => b.IsKeyboardFocused)
+                    PanelItems().FirstOrDefault(b => b.IsKeyboardFocused)
                         ?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     e.Handled = true;
                 }
@@ -843,53 +855,102 @@ namespace Playdeck
 
         private void TogglePanel(Grid panel)
         {
-            bool show = panel.Visibility != Visibility.Visible;
+            bool show = panel.Visibility != Visibility.Visible
+                || (string)panel.Tag == "closing";
             if (panel != MenuPanel) ClosePanel(MenuPanel);
             if (panel != FriendsPanel) ClosePanel(FriendsPanel);
+            if (panel != SettingsPanel) ClosePanel(SettingsPanel);
             if (show) OpenPanel(panel);
             else ClosePanel(panel);
             if (show && panel == FriendsPanel) _ = RefreshFriendsAsync();
         }
 
-        // Menu and friends fade in over the game art, no window box.
+        // Panels are drawers. The content slides out from its edge of
+        // the screen while the shade dims the scene behind it.
+        private (FrameworkElement Content, FrameworkElement Shade, double From)
+            PanelParts(Grid panel)
+        {
+            if (panel == MenuPanel) return (MenuContent, MenuShade, -580);
+            if (panel == SettingsPanel) return (SettingsContent, SettingsShade, 760);
+            return (FriendsContent, FriendsShade, 560);
+        }
+
         private void OpenPanel(Grid panel)
         {
             panel.Tag = null;
             panel.Visibility = Visibility.Visible;
-            panel.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.18)));
-            var content = panel == MenuPanel ? MenuContent : FriendsContent;
+            panel.Opacity = 1;
+            var (content, shade, from) = PanelParts(panel);
+            shade.Opacity = 0;
+            shade.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(320)));
             var slide = (TranslateTransform)content.RenderTransform;
             slide.BeginAnimation(TranslateTransform.XProperty,
-                new DoubleAnimation(panel == MenuPanel ? -26 : 26, 0,
-                    TimeSpan.FromSeconds(0.22))
+                new DoubleAnimation(from, 0, TimeSpan.FromMilliseconds(320))
                 {
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
                 });
-            if (panel == MenuPanel)
-                MenuItems().FirstOrDefault()?.Focus();
+            // Rows reveal one after another as the drawer opens.
+            if (content is StackPanel stack)
+            {
+                int i = 0;
+                foreach (var child in stack.Children.OfType<FrameworkElement>())
+                {
+                    child.BeginAnimation(OpacityProperty,
+                        new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220))
+                        {
+                            BeginTime = TimeSpan.FromMilliseconds(40 + i * 28),
+                        });
+                    i++;
+                }
+            }
+            if (panel != FriendsPanel)
+                PanelItems().FirstOrDefault()?.Focus();
         }
 
         private void ClosePanel(Grid panel)
         {
-            if (panel.Visibility != Visibility.Visible) return;
+            if (panel.Visibility != Visibility.Visible
+                || (string)panel.Tag == "closing") return;
             panel.Tag = "closing";
-            var fade = new DoubleAnimation(0, TimeSpan.FromSeconds(0.14));
-            fade.Completed += (s, e) =>
+            var (content, shade, from) = PanelParts(panel);
+            shade.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, TimeSpan.FromMilliseconds(260)));
+            var slide = (TranslateTransform)content.RenderTransform;
+            var anim = new DoubleAnimation(from, TimeSpan.FromMilliseconds(260))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            };
+            anim.Completed += (s, e) =>
             {
                 if ((string)panel.Tag == "closing")
                     panel.Visibility = Visibility.Collapsed;
             };
-            panel.BeginAnimation(OpacityProperty, fade);
+            slide.BeginAnimation(TranslateTransform.XProperty, anim);
         }
 
-        private List<Button> MenuItems() =>
-            MenuContent.Children.OfType<Button>()
-                .Where(b => b.Visibility == Visibility.Visible).ToList();
+        private List<Button> PanelItems()
+        {
+            var content = MenuPanel.Visibility == Visibility.Visible ? MenuContent
+                : SettingsPanel.Visibility == Visibility.Visible ? SettingsContent
+                : FriendsContent;
+            var items = new List<Button>();
+            CollectButtons(content, items);
+            return items.Where(b => b.Visibility == Visibility.Visible).ToList();
+        }
+
+        private void CollectButtons(DependencyObject node, List<Button> items)
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(node))
+            {
+                if (child is Button b) items.Add(b);
+                if (child is DependencyObject d) CollectButtons(d, items);
+            }
+        }
 
         private void MoveMenuFocus(int dir)
         {
-            var items = MenuItems();
+            var items = PanelItems();
             if (items.Count == 0) return;
             int i = items.FindIndex(b => b.IsKeyboardFocused);
             i = i < 0 ? 0 : (i + dir + items.Count) % items.Count;
@@ -905,10 +966,20 @@ namespace Playdeck
             if (node is Button) return;
             ClosePanel(MenuPanel);
             ClosePanel(FriendsPanel);
+            ClosePanel(SettingsPanel);
         }
 
         private void MenuButton_Click(object sender, RoutedEventArgs e) => TogglePanel(MenuPanel);
         private void FriendsButton_Click(object sender, RoutedEventArgs e) => TogglePanel(FriendsPanel);
+
+        private void Settings_Click(object sender, RoutedEventArgs e)
+        {
+            RenderSettings();
+            TogglePanel(SettingsPanel);
+        }
+
+        private void SettingsBack_Click(object sender, RoutedEventArgs e) =>
+            ClosePanel(SettingsPanel);
         private void Exit_Click(object sender, RoutedEventArgs e) => Close();
 
         private void SearchButton_Click(object sender, RoutedEventArgs e)
@@ -1823,18 +1894,18 @@ namespace Playdeck
             {
                 Background = Brushes.Transparent,
                 CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(12, 10, 12, 10),
-                Margin = new Thickness(0, 0, 0, 4),
+                Padding = new Thickness(14, 14, 14, 14),
+                Margin = new Thickness(0, 0, 0, 8),
             };
             row.MouseEnter += (s, e) => row.Background =
                 new SolidColorBrush(Color.FromArgb(0x2E, 0x8B, 0x5C, 0xF6));
             row.MouseLeave += (s, e) => row.Background = Brushes.Transparent;
             var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-            var avatar = new Grid { Width = 44, Height = 44 };
+            var avatar = new Grid { Width = 48, Height = 48 };
             avatar.Children.Add(new Border
             {
                 Background = new SolidColorBrush(Color.FromRgb(0x2A, 0x47, 0x5E)),
@@ -1875,14 +1946,14 @@ namespace Playdeck
             text.Children.Add(new TextBlock
             {
                 Text = string.IsNullOrEmpty(friend.DisplayName) ? friend.Username : friend.DisplayName,
-                FontSize = 16,
+                FontSize = 18,
                 FontWeight = FontWeights.SemiBold,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
             text.Children.Add(new TextBlock
             {
                 Text = status,
-                FontSize = 13.5,
+                FontSize = 15,
                 Foreground = friend.PresenceType > 0
                     ? new SolidColorBrush(Color.FromRgb(0xA4, 0xD0, 0x07))
                     : new SolidColorBrush(Color.FromRgb(0x8F, 0x98, 0xA3)),
@@ -1930,9 +2001,175 @@ namespace Playdeck
         }
 
 
+        private void ApplySettings()
+        {
+            var st = _data.Settings;
+            UpdateClock();
+            BgDim.Opacity = st.BackgroundDim == "Low" ? 0.55 : 1;
+            BgDimExtra.Opacity = st.BackgroundDim == "High" ? 0.22 : 0;
+            if (!st.ShowMusic) MusicPanel.Visibility = Visibility.Collapsed;
+            else _ = _media.RefreshAsync();
+            RailPanel.Visibility = _data.Games.Count == 0 || !st.ShowRail
+                ? Visibility.Collapsed : Visibility.Visible;
+            if (!st.ShowRail) ExpandedPanel.Visibility = Visibility.Collapsed;
+            VitalsText.Visibility = st.ShowVitals
+                ? Visibility.Visible : Visibility.Collapsed;
+            if (st.ShowVitals && !_vitalsTimer.IsEnabled)
+            {
+                _vitalsTimer.Interval = TimeSpan.FromSeconds(2);
+                _vitalsTimer.Tick += (s, e) => UpdateVitals();
+                UpdateVitals();
+                _vitalsTimer.Start();
+            }
+            if (!st.ShowVitals) _vitalsTimer.Stop();
+        }
+
+        private void SaveSettings()
+        {
+            Store.Save(_data);
+            ApplySettings();
+            RenderSettings();
+        }
+
+        private string OnOff(bool value) => value ? "On" : "Off";
+
+        private string Cycle(string current, params string[] options)
+        {
+            int i = Array.IndexOf(options, current);
+            return options[(i + 1) % options.Length];
+        }
+
+        private void RenderSettings()
+        {
+            var st = _data.Settings;
+            SettingsList.Children.Clear();
+            SettingsList.Children.Add(SettingRow("Intro animation",
+                OnOff(st.IntroOnLaunch),
+                () => { st.IntroOnLaunch = !st.IntroOnLaunch; SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Check for updates on launch",
+                OnOff(st.CheckUpdatesOnLaunch),
+                () => { st.CheckUpdatesOnLaunch = !st.CheckUpdatesOnLaunch; SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Music player",
+                OnOff(st.ShowMusic),
+                () => { st.ShowMusic = !st.ShowMusic; SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Rows rail",
+                OnOff(st.ShowRail),
+                () => { st.ShowRail = !st.ShowRail; SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Clock",
+                st.Clock24 ? "24-hour" : "12-hour",
+                () => { st.Clock24 = !st.Clock24; SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Background dim",
+                st.BackgroundDim,
+                () => { st.BackgroundDim = Cycle(st.BackgroundDim, "Low", "Medium", "High"); SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Tile size",
+                st.TileSize,
+                () => { st.TileSize = Cycle(st.TileSize, "Small", "Medium", "Large"); SaveSettings(); RenderCapsules(); }));
+            SettingsList.Children.Add(SettingRow("Start with Windows",
+                OnOff(st.StartWithWindows),
+                () => { st.StartWithWindows = !st.StartWithWindows; SetStartWithWindows(st.StartWithWindows); SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("When a game launches",
+                st.OnGameLaunch,
+                () => { st.OnGameLaunch = Cycle(st.OnGameLaunch, "Stay open", "Minimize", "Close Playdeck"); SaveSettings(); }));
+            SettingsList.Children.Add(SettingRow("Vitals corner",
+                OnOff(st.ShowVitals),
+                () => { st.ShowVitals = !st.ShowVitals; SaveSettings(); }));
+        }
+
+        private Button SettingRow(string label, string value, Action change)
+        {
+            var grid = new Grid { Width = 560 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition
+                { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition
+                { Width = GridLength.Auto });
+            grid.Children.Add(new TextBlock { Text = label });
+            var val = new TextBlock
+            {
+                Text = value,
+                Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+            };
+            Grid.SetColumn(val, 1);
+            grid.Children.Add(val);
+            var button = new Button
+            {
+                Content = grid,
+                Style = (Style)FindResource("SceneMenuButton"),
+                FontSize = 26,
+                Padding = new Thickness(18, 13, 18, 13),
+            };
+            button.Click += (s, e) => change();
+            return button;
+        }
+
+        private void SetStartWithWindows(bool on)
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                    "Software\\Microsoft\\Windows\\CurrentVersion\\Run", true);
+                if (key == null) return;
+                if (on)
+                    key.SetValue("Playdeck", "\"" + Environment.ProcessPath + "\"");
+                else
+                    key.DeleteValue("Playdeck", false);
+            }
+            catch { }
+        }
+
+        private void AfterLaunch()
+        {
+            if (_data.Settings.OnGameLaunch == "Minimize")
+                WindowState = WindowState.Minimized;
+            else if (_data.Settings.OnGameLaunch == "Close Playdeck")
+                Close();
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GetSystemTimes(out long idle, out long kernel,
+            out long user);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MemoryStatus
+        {
+            public uint Length;
+            public uint MemoryLoad;
+            public ulong TotalPhys;
+            public ulong AvailPhys;
+            public ulong TotalPageFile;
+            public ulong AvailPageFile;
+            public ulong TotalVirtual;
+            public ulong AvailVirtual;
+            public ulong AvailExtendedVirtual;
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GlobalMemoryStatusEx(ref MemoryStatus status);
+
+        private void UpdateVitals()
+        {
+            try
+            {
+                double cpu = 0;
+                if (GetSystemTimes(out long idle, out long kernel, out long user))
+                {
+                    long total = (kernel - _cpuKernel) + (user - _cpuUser);
+                    if (_cpuKernel != 0 && total > 0)
+                        cpu = 100.0 * (1 - (double)(idle - _cpuIdle) / total);
+                    _cpuIdle = idle; _cpuKernel = kernel; _cpuUser = user;
+                }
+                var mem = new MemoryStatus
+                    { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+                uint ram = GlobalMemoryStatusEx(ref mem) ? mem.MemoryLoad : 0;
+                VitalsText.Text = "CPU " + Math.Round(Math.Clamp(cpu, 0, 100))
+                    + "%   RAM " + ram + "%";
+            }
+            catch { }
+        }
+
         private void UpdateMusic(NowPlaying info)
         {
-            if (info == null || string.IsNullOrEmpty(info.Title))
+            if (!_data.Settings.ShowMusic || info == null
+                || string.IsNullOrEmpty(info.Title))
             {
                 MusicPanel.Visibility = Visibility.Collapsed;
                 return;

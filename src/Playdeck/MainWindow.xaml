@@ -12,8 +12,8 @@
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="#C7D0D8"/>
             <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Padding" Value="18,11"/>
-            <Setter Property="FontSize" Value="27"/>
+            <Setter Property="Padding" Value="18,19"/>
+            <Setter Property="FontSize" Value="30"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
@@ -24,7 +24,8 @@
                                     CornerRadius="8"/>
                             <Border x:Name="Bar" Width="4" HorizontalAlignment="Left"
                                     Background="#8B5CF6" CornerRadius="2" Opacity="0"/>
-                            <ContentPresenter Margin="16,0,0,0" HorizontalAlignment="Left"
+                            <ContentPresenter Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Left"
                                               VerticalAlignment="Center"/>
                         </Grid>
                         <ControlTemplate.Triggers>
@@ -51,7 +52,7 @@
         <Grid x:Name="Root" Width="1920" Height="1080" Background="#0E141B">
             <Image x:Name="BgA" Stretch="UniformToFill"/>
             <Image x:Name="BgB" Stretch="UniformToFill" Opacity="0"/>
-            <Rectangle>
+            <Rectangle x:Name="BgDim">
                 <Rectangle.Fill>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                         <GradientStop Color="#59000000" Offset="0"/>
@@ -61,6 +62,7 @@
                     </LinearGradientBrush>
                 </Rectangle.Fill>
             </Rectangle>
+            <Rectangle x:Name="BgDimExtra" Fill="#0A0E13" Opacity="0"/>
 
             <!-- top bar -->
             <Button x:Name="MenuButton" Style="{StaticResource GhostButton}"
@@ -102,6 +104,11 @@
                                        FontWeight="Bold" Foreground="White"/>
                         </Border>
                     </Grid>
+                </Button>
+                                <Button Style="{StaticResource GhostButton}" Padding="8" Margin="10,0,0,0"
+                        Click="Settings_Click" ToolTip="Settings">
+                    <Path Data="M15,4 a11,11 0 1,0 0.001,0 M15,10 a5,5 0 1,0 0.001,0 M15,1 v5 M15,24 v5 M1,15 h5 M24,15 h5 M5,5 l3.5,3.5 M21.5,21.5 L25,25 M25,5 l-3.5,3.5 M8.5,21.5 L5,25"
+                          Stroke="White" StrokeThickness="2.6" Width="30" Height="30"/>
                 </Button>
                 <TextBlock x:Name="ClockText" FontSize="30" FontWeight="SemiBold"
                            VerticalAlignment="Center" Margin="22,0,0,0"/>
@@ -209,25 +216,28 @@
             <!-- friends, part of the scene, fades in from the right -->
             <Grid x:Name="FriendsPanel" Visibility="Collapsed" Opacity="0"
                   MouseDown="Overlay_MouseDown">
-                <Rectangle>
+                <Rectangle x:Name="FriendsShade">
+                    <Rectangle.RenderTransform><TranslateTransform/></Rectangle.RenderTransform>
                     <Rectangle.Fill>
                         <LinearGradientBrush StartPoint="1,0" EndPoint="0,0">
-                            <GradientStop Color="#E60A0E13" Offset="0"/>
-                            <GradientStop Color="#B30A0E13" Offset="0.3"/>
-                            <GradientStop Color="#000A0E13" Offset="0.58"/>
+                            <GradientStop Color="#F50A0E13" Offset="0"/>
+                            <GradientStop Color="#E60A0E13" Offset="0.34"/>
+                            <GradientStop Color="#A60A0E13" Offset="0.58"/>
+                            <GradientStop Color="#400A0E13" Offset="0.82"/>
+                            <GradientStop Color="#140A0E13" Offset="1"/>
                         </LinearGradientBrush>
                     </Rectangle.Fill>
                 </Rectangle>
                 <StackPanel x:Name="FriendsContent" Width="440"
                             HorizontalAlignment="Right" VerticalAlignment="Top"
-                            Margin="0,104,56,0">
+                            Margin="0,84,64,0">
                     <StackPanel.RenderTransform>
                         <TranslateTransform/>
                     </StackPanel.RenderTransform>
                     <TextBlock Text="Friends" FontSize="38" FontWeight="Bold"/>
                     <TextBlock x:Name="FriendsStatus" FontSize="17" Foreground="#9AA4AE"
-                               TextWrapping="Wrap" Margin="2,8,0,16"/>
-                    <ScrollViewer MaxHeight="720" VerticalScrollBarVisibility="Auto">
+                               TextWrapping="Wrap" Margin="2,10,0,30"/>
+                    <ScrollViewer MaxHeight="760" VerticalScrollBarVisibility="Auto">
                         <StackPanel x:Name="FriendsList"/>
                     </ScrollViewer>
                     <Button x:Name="FriendsLoginButton" Content="Log in with Roblox"
@@ -239,24 +249,27 @@
             <!-- menu, part of the scene, fades in from the left -->
             <Grid x:Name="MenuPanel" Visibility="Collapsed" Opacity="0"
                   MouseDown="Overlay_MouseDown">
-                <Rectangle>
+                <Rectangle x:Name="MenuShade">
+                    <Rectangle.RenderTransform><TranslateTransform/></Rectangle.RenderTransform>
                     <Rectangle.Fill>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                            <GradientStop Color="#E60A0E13" Offset="0"/>
-                            <GradientStop Color="#B30A0E13" Offset="0.3"/>
-                            <GradientStop Color="#000A0E13" Offset="0.58"/>
+                            <GradientStop Color="#F50A0E13" Offset="0"/>
+                            <GradientStop Color="#E60A0E13" Offset="0.34"/>
+                            <GradientStop Color="#A60A0E13" Offset="0.58"/>
+                            <GradientStop Color="#400A0E13" Offset="0.82"/>
+                            <GradientStop Color="#140A0E13" Offset="1"/>
                         </LinearGradientBrush>
                     </Rectangle.Fill>
                 </Rectangle>
                 <StackPanel x:Name="MenuContent" Width="470"
                             HorizontalAlignment="Left" VerticalAlignment="Top"
-                            Margin="56,104,0,0">
+                            Margin="64,84,0,0">
                     <StackPanel.RenderTransform>
                         <TranslateTransform/>
                     </StackPanel.RenderTransform>
                     <TextBlock Text="Playdeck" FontSize="42" FontWeight="Bold"/>
                     <TextBlock x:Name="MenuStatus" FontSize="16" Foreground="#9AA4AE"
-                               TextWrapping="Wrap" Margin="2,6,0,26"/>
+                               TextWrapping="Wrap" Margin="2,8,0,40"/>
                     <Button Content="Scan for games" Style="{StaticResource SceneMenuButton}"
                             Click="Scan_Click"/>
                     <Button Content="Scan all drives" Style="{StaticResource SceneMenuButton}"
@@ -278,7 +291,42 @@
                     <Button Content="Check for updates" Style="{StaticResource SceneMenuButton}"
                             Click="CheckUpdates_Click"/>
                     <Button Content="Exit Playdeck" Style="{StaticResource SceneMenuButton}"
-                            Click="Exit_Click"/>
+                            Margin="0,22,0,0" Click="Exit_Click"/>
+                </StackPanel>
+            </Grid>
+
+
+            <!-- tiny vitals, bottom right, off by default -->
+            <TextBlock x:Name="VitalsText" FontSize="13" Foreground="#9AA4AE"
+                       HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                       Margin="0,0,28,22" Visibility="Collapsed"/>
+
+            <!-- settings, same drawer as the menu -->
+            <Grid x:Name="SettingsPanel" Visibility="Collapsed" Opacity="0"
+                  MouseDown="Overlay_MouseDown">
+                <Rectangle x:Name="SettingsShade">
+                    <Rectangle.RenderTransform><TranslateTransform/></Rectangle.RenderTransform>
+                    <Rectangle.Fill>
+                        <LinearGradientBrush StartPoint="1,0" EndPoint="0,0">
+                            <GradientStop Color="#F50A0E13" Offset="0"/>
+                            <GradientStop Color="#E60A0E13" Offset="0.34"/>
+                            <GradientStop Color="#A60A0E13" Offset="0.58"/>
+                            <GradientStop Color="#400A0E13" Offset="0.82"/>
+                            <GradientStop Color="#140A0E13" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Rectangle.Fill>
+                </Rectangle>
+                <StackPanel x:Name="SettingsContent" Width="640"
+                            HorizontalAlignment="Right" VerticalAlignment="Top"
+                            Margin="0,84,64,0">
+                    <StackPanel.RenderTransform>
+                        <TranslateTransform/>
+                    </StackPanel.RenderTransform>
+                    <TextBlock Text="Settings" FontSize="42" FontWeight="Bold"/>
+                    <StackPanel x:Name="SettingsList" Margin="0,34,0,0"/>
+                    <Button Content="Back" Style="{StaticResource SceneMenuButton}"
+                            FontSize="26" Padding="18,14" Margin="0,22,0,0"
+                            Click="SettingsBack_Click"/>
                 </StackPanel>
             </Grid>
 

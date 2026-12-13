@@ -68,6 +68,16 @@ namespace Playdeck.Models
         public string RobloxUsername { get; set; } = "";
         public long RobloxUserId { get; set; }
         public string ExpandedRow { get; set; } = "";
+        public bool IntroOnLaunch { get; set; } = true;
+        public bool CheckUpdatesOnLaunch { get; set; } = true;
+        public bool ShowMusic { get; set; } = true;
+        public bool ShowRail { get; set; } = true;
+        public bool Clock24 { get; set; }
+        public string BackgroundDim { get; set; } = "Medium";
+        public string TileSize { get; set; } = "Medium";
+        public bool StartWithWindows { get; set; }
+        public string OnGameLaunch { get; set; } = "Stay open";
+        public bool ShowVitals { get; set; }
     }
 
     public class LibraryData
