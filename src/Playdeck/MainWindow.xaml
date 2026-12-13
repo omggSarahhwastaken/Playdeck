@@ -53,8 +53,12 @@
     </Window.Resources>
     <Viewbox Stretch="Uniform">
         <Grid x:Name="Root" Width="1920" Height="1080" Background="#0E141B">
-            <Image x:Name="BgA" Stretch="UniformToFill"/>
-            <Image x:Name="BgB" Stretch="UniformToFill" Opacity="0"/>
+            <Grid x:Name="BgLayer" Margin="-36">
+                <Image x:Name="BgA" Stretch="UniformToFill"/>
+                <Image x:Name="BgB" Stretch="UniformToFill" Opacity="0"/>
+            </Grid>
+            <Image x:Name="BgBlur" Stretch="UniformToFill" Margin="-36"
+                   Opacity="0" Visibility="Collapsed"/>
             <Rectangle x:Name="BgDim">
                 <Rectangle.Fill>
                     <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -126,13 +130,25 @@
             </Grid>
 
             <!-- name and playtime -->
-            <StackPanel x:Name="MetaPanel" Margin="346,640,0,0"
+            <StackPanel x:Name="MetaPanel" Margin="346,628,0,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top">
-                <TextBlock x:Name="HeroName" FontSize="42" FontWeight="Bold"/>
-                <StackPanel Orientation="Horizontal" Margin="2,6,0,0">
-                    <Path Data="M0,0 L14,8 L0,16 Z" Fill="#A4D007" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="HeroSub" FontSize="21" FontWeight="SemiBold"
-                               Foreground="#9AA4AE" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                <TextBlock x:Name="HeroName" FontSize="54" FontWeight="Bold">
+                    <TextBlock.Effect>
+                        <DropShadowEffect BlurRadius="18" ShadowDepth="3"
+                                          Opacity="0.65" Color="Black"/>
+                    </TextBlock.Effect>
+                </TextBlock>
+                <StackPanel Orientation="Horizontal" Margin="2,8,0,0">
+                    <Path Data="M0,0 L14,8 L0,16 Z" Fill="{DynamicResource AccentBrush}"
+                          VerticalAlignment="Center"/>
+                    <TextBlock x:Name="HeroSub" FontSize="19" FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentBrush}"
+                               Margin="12,0,0,0" VerticalAlignment="Center">
+                        <TextBlock.Effect>
+                            <DropShadowEffect BlurRadius="12" ShadowDepth="2"
+                                              Opacity="0.7" Color="Black"/>
+                        </TextBlock.Effect>
+                    </TextBlock>
                 </StackPanel>
             </StackPanel>
 
@@ -157,8 +173,12 @@
             <!-- music player, bottom left -->
             <Border x:Name="MusicPanel" Width="262"
                     HorizontalAlignment="Left" VerticalAlignment="Bottom"
-                    Margin="24,0,0,24" Background="#D10A0E13" BorderBrush="#2E3742"
+                    Margin="24,0,0,24" Background="#8C0A0E13" BorderBrush="#59FFFFFF"
                     BorderThickness="1" CornerRadius="10" Visibility="Collapsed">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="28" ShadowDepth="6"
+                                      Opacity="0.45" Color="Black"/>
+                </Border.Effect>
                 <Grid Margin="12,10,12,10">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="48"/>
@@ -190,7 +210,7 @@
                             </Button>
                             <Grid Width="62" Height="4" Margin="12,0,0,0" VerticalAlignment="Center">
                                 <Border Background="#3A4149" CornerRadius="2"/>
-                                <Border x:Name="MusicProgress" Background="#A4D007" CornerRadius="2"
+                                <Border x:Name="MusicProgress" Background="{DynamicResource AccentBrush}" CornerRadius="2"
                                         HorizontalAlignment="Left" Width="0"/>
                             </Grid>
                         </StackPanel>
@@ -402,9 +422,9 @@
                     <Border x:Name="IntroGripR" Width="92" Height="150" Canvas.Left="464" Canvas.Top="220"
                             BorderBrush="White" BorderThickness="7" CornerRadius="46"/>
                     <Rectangle x:Name="IntroDpadV" Width="28" Height="92" Canvas.Left="196" Canvas.Top="144"
-                               Fill="#A78BFA" RadiusX="6" RadiusY="6"/>
+                               Fill="#14B8A6" RadiusX="6" RadiusY="6"/>
                     <Rectangle x:Name="IntroDpadH" Width="92" Height="28" Canvas.Left="164" Canvas.Top="176"
-                               Fill="#A78BFA" RadiusX="6" RadiusY="6"/>
+                               Fill="#14B8A6" RadiusX="6" RadiusY="6"/>
                     <Ellipse x:Name="IntroBtn1" Width="34" Height="34" Canvas.Left="436" Canvas.Top="126" Fill="#A4D007"/>
                     <Ellipse x:Name="IntroBtn2" Width="34" Height="34" Canvas.Left="482" Canvas.Top="172" Fill="#D64545"/>
                     <Ellipse x:Name="IntroBtn3" Width="34" Height="34" Canvas.Left="436" Canvas.Top="218" Fill="#4A90D9"/>
@@ -414,9 +434,12 @@
                     <Ellipse x:Name="IntroStick2" Width="64" Height="64" Canvas.Left="330" Canvas.Top="226"
                              Stroke="White" StrokeThickness="6"/>
                 </Canvas>
-                <TextBlock x:Name="IntroWordmark" Text="Playdeck" FontSize="84"
-                           FontWeight="Bold" HorizontalAlignment="Center"
-                           VerticalAlignment="Center" Opacity="0"/>
+                <StackPanel x:Name="IntroWordmark" Orientation="Horizontal"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <StackPanel.RenderTransform>
+                        <ScaleTransform ScaleX="1" ScaleY="1"/>
+                    </StackPanel.RenderTransform>
+                </StackPanel>
             </Grid>
         </Grid>
     </Viewbox>

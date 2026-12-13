@@ -48,10 +48,23 @@ namespace Playdeck
         private readonly Dictionary<string, PerformanceCounter> _gpuCounters =
             new Dictionary<string, PerformanceCounter>();
         private DateTime _gpuCountersAt = DateTime.MinValue;
+        private readonly ScaleTransform _bgZoom = new ScaleTransform(1.03, 1.03);
+        private readonly TranslateTransform _bgPan = new TranslateTransform();
+        private readonly DispatcherTimer _panTimer = new DispatcherTimer();
+        private double _panTargetX, _panTargetY;
+        private BitmapSource _blurSource;
 
         public MainWindow()
         {
             InitializeComponent();
+            var bgGroup = new TransformGroup();
+            bgGroup.Children.Add(_bgZoom);
+            bgGroup.Children.Add(_bgPan);
+            BgLayer.RenderTransform = bgGroup;
+            BgLayer.RenderTransformOrigin = new Point(0.5, 0.5);
+            _panTimer.Interval = TimeSpan.FromMilliseconds(33);
+            _panTimer.Tick += (s2, e2) => StepParallax();
+            MouseMove += Window_MouseMove;
             OpenOnPrimaryMonitor();
             _data = Store.Load();
             _toastTimer.Interval = TimeSpan.FromSeconds(3.5);
@@ -216,6 +229,19 @@ namespace Playdeck
 
         private void PlayIntro()
         {
+            IntroWordmark.Children.Clear();
+            foreach (char letter in "Playdeck")
+            {
+                var text = new TextBlock
+                {
+                    Text = letter.ToString(),
+                    FontSize = 84,
+                    FontWeight = FontWeights.Bold,
+                    Opacity = 0,
+                    RenderTransform = new TranslateTransform(0, 26),
+                };
+                IntroWordmark.Children.Add(text);
+            }
             var pieces = new (FrameworkElement El, double Dx, double Dy, double Rot, double Delay)[]
             {
                 (IntroBody, -260, -170, -24, 0),
@@ -266,13 +292,33 @@ namespace Playdeck
             IntroCanvas.BeginAnimation(OpacityProperty,
                 new DoubleAnimation(1, 0, TimeSpan.FromSeconds(0.55))
                 { BeginTime = TimeSpan.FromSeconds(1.75) });
-            IntroWordmark.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.6))
-                { BeginTime = TimeSpan.FromSeconds(2.0) });
+            int letterIndex = 0;
+            foreach (var child in IntroWordmark.Children.OfType<TextBlock>())
+            {
+                var begin = TimeSpan.FromSeconds(1.95 + letterIndex * 0.07);
+                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+                child.BeginAnimation(OpacityProperty,
+                    new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.45))
+                    { BeginTime = begin, EasingFunction = ease });
+                ((TranslateTransform)child.RenderTransform).BeginAnimation(
+                    TranslateTransform.YProperty,
+                    new DoubleAnimation(26, 0, TimeSpan.FromSeconds(0.45))
+                    { BeginTime = begin, EasingFunction = ease });
+                letterIndex++;
+            }
+            var wordScale = (ScaleTransform)IntroWordmark.RenderTransform;
+            IntroWordmark.RenderTransformOrigin = new Point(0.5, 0.5);
+            var wordGrow = new DoubleAnimation(1, 1.06, TimeSpan.FromSeconds(0.7))
+            {
+                BeginTime = TimeSpan.FromSeconds(2.75),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            };
+            wordScale.BeginAnimation(ScaleTransform.ScaleXProperty, wordGrow);
+            wordScale.BeginAnimation(ScaleTransform.ScaleYProperty, wordGrow);
 
             var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromSeconds(0.6))
             {
-                BeginTime = TimeSpan.FromSeconds(2.7),
+                BeginTime = TimeSpan.FromSeconds(2.85),
             };
             fadeOut.Completed += (s, e) => EndIntro();
             IntroOverlay.BeginAnimation(OpacityProperty, fadeOut);
@@ -327,6 +373,9 @@ namespace Playdeck
             foreach (var pair in _tiles)
             {
                 var tile = pair.Value;
+                tile.BeginAnimation(OpacityProperty, new DoubleAnimation(
+                    pair.Key == _selected ? 1 : 0.7,
+                    TimeSpan.FromMilliseconds(220)));
                 if (pair.Key == _selected)
                 {
                     tile.BorderBrush = AccentBrush();
@@ -349,6 +398,9 @@ namespace Playdeck
             {
                 var card = pair.Value;
                 var thumb = card.Children[0] as Border;
+                card.BeginAnimation(OpacityProperty, new DoubleAnimation(
+                    pair.Key == _selected ? 1 : 0.7,
+                    TimeSpan.FromMilliseconds(220)));
                 if (pair.Key == _selected)
                 {
                     if (thumb != null)
@@ -421,6 +473,13 @@ namespace Playdeck
             }
             SearchBox.BorderBrush = AccentBrush();
             SearchBox.CaretBrush = AccentBrush();
+            MusicArt.Effect = new DropShadowEffect
+            {
+                Color = AccentValue(),
+                BlurRadius = 20,
+                ShadowDepth = 0,
+                Opacity = 0.55,
+            };
             ApplySelectionStyle();
         }
 
@@ -476,6 +535,82 @@ namespace Playdeck
                 new DoubleAnimation(show.Opacity, 1, TimeSpan.FromSeconds(0.5)));
             hide.BeginAnimation(OpacityProperty,
                 new DoubleAnimation(hide.Opacity, 0, TimeSpan.FromSeconds(0.5)));
+            var zoom = new DoubleAnimation(1.03, 1.09, TimeSpan.FromSeconds(20))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            _bgZoom.BeginAnimation(ScaleTransform.ScaleXProperty, zoom);
+            _bgZoom.BeginAnimation(ScaleTransform.ScaleYProperty, zoom);
+        }
+
+        private void Window_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (!_introDone || PanelOpen)
+            {
+                _panTargetX = 0;
+                _panTargetY = 0;
+            }
+            else
+            {
+                var pos = e.GetPosition(Root);
+                _panTargetX = (0.5 - pos.X / 1920) * 20;
+                _panTargetY = (0.5 - pos.Y / 1080) * 12;
+            }
+            if (!_panTimer.IsEnabled) _panTimer.Start();
+        }
+
+        private void StepParallax()
+        {
+            _bgPan.X += (_panTargetX - _bgPan.X) * 0.08;
+            _bgPan.Y += (_panTargetY - _bgPan.Y) * 0.08;
+            if (Math.Abs(_panTargetX - _bgPan.X) < 0.05
+                && Math.Abs(_panTargetY - _bgPan.Y) < 0.05)
+            {
+                _bgPan.X = _panTargetX;
+                _bgPan.Y = _panTargetY;
+                _panTimer.Stop();
+            }
+        }
+
+        // Frosted drawer backdrop. A tiny copy of the current art,
+        // stretched back up, reads as blur and costs almost nothing.
+        private void ShowDrawerBlur()
+        {
+            try
+            {
+                var source = (_bgFlip ? BgA : BgB).Source as BitmapSource;
+                if (source == null) return;
+                if (!ReferenceEquals(source, _blurSource))
+                {
+                    var small = new TransformedBitmap(source,
+                        new ScaleTransform(0.08, 0.08));
+                    small.Freeze();
+                    BgBlur.Source = small;
+                    _blurSource = source;
+                }
+                BgBlur.Visibility = Visibility.Visible;
+                BgBlur.BeginAnimation(OpacityProperty,
+                    new DoubleAnimation(1, TimeSpan.FromMilliseconds(320)));
+            }
+            catch
+            {
+                // Dim shade alone still looks fine.
+            }
+        }
+
+        private void HideDrawerBlur()
+        {
+            if (MenuPanel.Visibility == Visibility.Visible
+                || FriendsPanel.Visibility == Visibility.Visible
+                || SettingsPanel.Visibility == Visibility.Visible)
+                return;
+            var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(260));
+            fade.Completed += (s, e) =>
+            {
+                if (BgBlur.Opacity < 0.05)
+                    BgBlur.Visibility = Visibility.Collapsed;
+            };
+            BgBlur.BeginAnimation(OpacityProperty, fade);
         }
 
         private void UpdateMeta(GameEntry game)
@@ -485,7 +620,7 @@ namespace Playdeck
             string span = minutes < 1 ? "NOT PLAYED YET"
                 : minutes < 60 ? "LAST TWO WEEKS: " + Math.Round(minutes) + " MIN"
                 : "LAST TWO WEEKS: " + (minutes / 60).ToString("0.0") + " HRS";
-            HeroSub.Text = span;
+            HeroSub.Text = string.Join("\u2009", span.ToCharArray());
         }
 
         private void RenderCapsules()
@@ -873,6 +1008,15 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.2.0"] = new[]
+            {
+                "Unselected games dim down so the picked one stands out",
+                "Background art slowly zooms and shifts with your mouse",
+                "Bigger game name, playtime in your accent color",
+                "Music player is glassy now",
+                "Menu, settings and friends blur the background",
+                "Intro letters land one by one",
+            },
             ["0.1.9"] = new[]
             {
                 "Fixed the far left tile getting cut off",
@@ -1286,6 +1430,7 @@ namespace Playdeck
 
         private void OpenPanel(Grid panel)
         {
+            ShowDrawerBlur();
             panel.Tag = null;
             panel.Visibility = Visibility.Visible;
             panel.Opacity = 1;
@@ -1333,7 +1478,10 @@ namespace Playdeck
             anim.Completed += (s, e) =>
             {
                 if ((string)panel.Tag == "closing")
+                {
                     panel.Visibility = Visibility.Collapsed;
+                    HideDrawerBlur();
+                }
             };
             slide.BeginAnimation(TranslateTransform.XProperty, anim);
         }
