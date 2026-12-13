@@ -81,6 +81,99 @@ def app_version(repo_root):
     return "1.0.0"
 
 
+def build_resources(repo_root, here, version):
+    """Compile icon + version info + manifest into a COFF object.
+
+    An installer with no icon, no version info and no manifest looks
+    anonymous to Windows and antivirus heuristics, so these are not
+    optional. Returns the object path, or None on failure.
+    """
+    import shutil
+    windres = None
+    for cand in ("llvm-windres", "llvm-windres-23", "llvm-windres-22",
+                 "llvm-windres-21", "llvm-windres-20", "llvm-windres-19",
+                 "llvm-windres-18", "x86_64-w64-mingw32-windres",
+                 "windres"):
+        windres = shutil.which(cand)
+        if windres:
+            break
+    if not windres:
+        print("ERROR: no windres found, installer would have no "
+              "icon/version info")
+        return None
+    parts = (version.split(".") + ["0", "0", "0", "0"])[:4]
+    quad = ",".join(str(int(x)) if x.isdigit() else "0" for x in parts)
+    icon = os.path.join(repo_root, "src", "Playdeck", "app.ico")
+    manifest = os.path.join(here, "_installer.manifest")
+    with open(manifest, "w") as f:
+        f.write('<?xml version="1.0" encoding="UTF-8" '
+                'standalone="yes"?>\n')
+        f.write('<assembly xmlns="urn:schemas-microsoft-com:asm.v1" '
+                'manifestVersion="1.0">\n')
+        f.write('  <assemblyIdentity version="' + version + '.0" '
+                'name="Playdeck.Setup"/>\n')
+        f.write('  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">'
+                '<security><requestedPrivileges '
+                'xmlns="urn:schemas-microsoft-com:asm.v3">'
+                '<requestedExecutionLevel level="asInvoker" '
+                'uiAccess="false"/>'
+                '</requestedPrivileges></security></trustInfo>\n')
+        f.write('  <compatibility '
+                'xmlns="urn:schemas-microsoft-com:compatibility.v1">'
+                '<application>'
+                '<supportedOS '
+                'Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>'
+                '<supportedOS '
+                'Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>'
+                '</application></compatibility>\n</assembly>\n')
+    rc = os.path.join(here, "_installer.rc")
+    lines = [
+        '1 ICON "' + icon + '"',
+        '1 24 "_installer.manifest"',
+        "1 VERSIONINFO",
+        "FILEVERSION " + quad,
+        "PRODUCTVERSION " + quad,
+        "FILEFLAGSMASK 0x3fL",
+        "FILEFLAGS 0x0L",
+        "FILEOS 0x40004L",
+        "FILETYPE 0x1L",
+        "FILESUBTYPE 0x0L",
+        "BEGIN",
+        '    BLOCK "StringFileInfo"',
+        "    BEGIN",
+        '        BLOCK "040904b0"',
+        "        BEGIN",
+        '            VALUE "CompanyName", "omggSarahhwastaken"',
+        '            VALUE "FileDescription", "Playdeck Setup"',
+        '            VALUE "FileVersion", "' + version + '"',
+        '            VALUE "InternalName", "PlaydeckSetup"',
+        '            VALUE "LegalCopyright", '
+        '                  "Copyright (c) 2026 omggSarahhwastaken"',
+        '            VALUE "OriginalFilename", "PlaydeckSetup_x64.exe"',
+        '            VALUE "ProductName", "Playdeck"',
+        '            VALUE "ProductVersion", "' + version + '"',
+        "        END",
+        "    END",
+        '    BLOCK "VarFileInfo"',
+        "    BEGIN",
+        '        VALUE "Translation", 0x409, 1200',
+        "    END",
+        "END",
+    ]
+    with open(rc, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    obj = os.path.join(here, "_installer_res.o")
+    r = subprocess.run([windres, "-O", "coff", "-o", obj, rc],
+                       capture_output=True, text=True, cwd=here)
+    if r.returncode != 0:
+        print("ERROR: windres failed")
+        print(r.stdout)
+        print(r.stderr)
+        return None
+    print(f"resources: icon + version {version} + manifest")
+    return obj
+
+
 def main(argv):
     args = argv[1:]
     payload_dir = None
@@ -130,9 +223,12 @@ def main(argv):
         assert any(n == "src/Playdeck/Playdeck.csproj" for n in names), "csproj missing!"
 
     version = app_version(repo_root)
+    res_obj = build_resources(repo_root, here, version)
+    if not res_obj:
+        return 1
     cmd = [zig, "cc", "-target", "x86_64-windows-gnu", "-O2",
            f'-DAPP_VERSION="{version}"',
-           src_c, "-o", exe_tmp,
+           src_c, res_obj, "-o", exe_tmp,
            "-lole32", "-lshell32", "-luuid"]
     print("compiling:", " ".join(cmd))
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -146,6 +242,18 @@ def main(argv):
     with open(exe_tmp, "rb") as f:
         exe = f.read()
     os.remove(exe_tmp)
+    for junk in ("_installer_res.o", "_installer.rc",
+                 "_installer.manifest"):
+        try:
+            os.remove(os.path.join(here, junk))
+        except OSError:
+            pass
+    # The resource section must be present, or the installer is back
+    # to looking anonymous.
+    _pe = struct.unpack_from("<I", exe, 0x3c)[0]
+    _rsrc = struct.unpack_from("<II", exe, _pe + 24 + 112 + 16)
+    assert _rsrc[1] > 0, "installer has no resource section!"
+    print(f"resource section: {_rsrc[1]} bytes")
     # zig leaves a .pdb next to the exe, drop it
     pdb_tmp = os.path.splitext(exe_tmp)[0] + ".pdb"
     if os.path.exists(pdb_tmp):

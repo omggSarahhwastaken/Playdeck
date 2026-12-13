@@ -1421,6 +1421,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.3.3"] = new[]
+            {
+                "Installer fixes so Windows is less likely to flag it",
+            },
             ["0.3.2"] = new[]
             {
                 "Removed the karaoke highlight",

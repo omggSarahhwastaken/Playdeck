@@ -193,7 +193,7 @@ static int ExtractPayload(const char *selfPath, const char *destDir,
 
     /* Expand with PowerShell (built into Windows 10/11). */
     _snprintf(cmd, sizeof(cmd),
-              "powershell -NoProfile -ExecutionPolicy Bypass -Command "
+              "powershell -NoProfile -Command "
               "\"Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force\"",
               zipOut, destDir);
     cmd[sizeof(cmd) - 1] = 0;
@@ -333,14 +333,9 @@ static void DoUninstallGo(const char *selfPath) {
 
     printf("Done.\n");
 
-    /* Delete this temp copy of the uninstaller after exit. */
-    {
-        char args[2048];
-        _snprintf(args, sizeof(args),
-                  "/c ping -n 3 127.0.0.1 >nul & del \"%s\"", selfPath);
-        args[sizeof(args) - 1] = 0;
-        ShellExecuteA(NULL, "open", "cmd.exe", args, NULL, SW_HIDE);
-    }
+    /* This temp copy of the uninstaller cannot delete itself while
+       running, so ask Windows to remove it on the next restart. */
+    MoveFileExA(selfPath, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
     ExitProcess(0);
 }
 

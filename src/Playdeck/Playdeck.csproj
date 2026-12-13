@@ -9,8 +9,11 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Playdeck</AssemblyName>
     <RootNamespace>Playdeck</RootNamespace>
-    <Version>0.3.2</Version>
+    <Version>0.3.3</Version>
     <Product>Playdeck</Product>
+    <Company>omggSarahhwastaken</Company>
+    <Copyright>Copyright (c) 2026 omggSarahhwastaken</Copyright>
+    <AssemblyTitle>Playdeck</AssemblyTitle>
     <Description>Playdeck - game launcher</Description>
     <ApplicationIcon>app.ico</ApplicationIcon>
     <NoWarn>$(NoWarn);WFAC010</NoWarn>
