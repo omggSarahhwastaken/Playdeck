@@ -72,6 +72,11 @@ namespace Playdeck
         private List<LyricLine> _lyrics = new List<LyricLine>();
         private string _lyricsKey = "";
         private int _lyricIndex = -2;
+        private readonly List<Run> _lyricRuns = new List<Run>();
+        private readonly List<double> _lyricWordStarts = new List<double>();
+        private readonly List<double> _lyricWordEnds = new List<double>();
+        private SolidColorBrush _karaokeBrush;
+        private Color _karaokeColor;
         private double _musicPosition;
         private DateTime _musicPositionAt = DateTime.UtcNow;
         private bool _musicPlaying;
@@ -196,7 +201,7 @@ namespace Playdeck
             };
             _mediaTimer.Start();
             _lyricsTimer = new DispatcherTimer
-                { Interval = TimeSpan.FromMilliseconds(250) };
+                { Interval = TimeSpan.FromMilliseconds(100) };
             _lyricsTimer.Tick += (s3, e3) => UpdateLyrics();
             _lyricsTimer.Start();
             StartGamepadPolling();
@@ -1421,6 +1426,10 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.3.1"] = new[]
+            {
+                "Lyrics light up word by word as they are sung",
+            },
             ["0.3.0"] = new[]
             {
                 "Synced lyrics next to the music player",
@@ -4072,30 +4081,140 @@ namespace Playdeck
                 if (_lyrics[i].Time <= pos) index = i;
                 else break;
             }
-            if (index == _lyricIndex
-                && LyricsPanel.Visibility == Visibility.Visible)
-                return;
-            _lyricIndex = index;
-            string current = index >= 0 ? _lyrics[index].Text : "";
-            string next = "";
-            for (int i = index + 1; i < _lyrics.Count; i++)
+            if (index != _lyricIndex
+                || LyricsPanel.Visibility != Visibility.Visible)
             {
-                if (!string.IsNullOrEmpty(_lyrics[i].Text))
+                _lyricIndex = index;
+                string current = index >= 0 ? _lyrics[index].Text : "";
+                string next = "";
+                for (int i = index + 1; i < _lyrics.Count; i++)
                 {
-                    next = _lyrics[i].Text;
-                    break;
+                    if (!string.IsNullOrEmpty(_lyrics[i].Text))
+                    {
+                        next = _lyrics[i].Text;
+                        break;
+                    }
+                }
+                if (string.IsNullOrEmpty(current)
+                    && string.IsNullOrEmpty(next))
+                {
+                    LyricsPanel.Visibility = Visibility.Collapsed;
+                    return;
+                }
+                BuildLyricRuns(index);
+                LyricNext.Text = next;
+                LyricsPanel.Visibility = Visibility.Visible;
+                LyricsPanel.BeginAnimation(OpacityProperty,
+                    new DoubleAnimation(0.35, 1,
+                        TimeSpan.FromMilliseconds(220)));
+            }
+            PaintKaraoke(pos);
+        }
+
+        // Split the current line into one Run per word so the fill can
+        // sweep across it. Word times come from <mm:ss.xx> tags when the
+        // LRC has them, otherwise they are estimated from word lengths.
+        private void BuildLyricRuns(int index)
+        {
+            LyricCurrent.Inlines.Clear();
+            _lyricRuns.Clear();
+            _lyricWordStarts.Clear();
+            _lyricWordEnds.Clear();
+            if (index < 0) return;
+            var line = _lyrics[index];
+            double lineEnd = LineEnd(index);
+
+            var texts = new List<string>();
+            if (line.Words != null && line.Words.Count > 0)
+            {
+                for (int i = 0; i < line.Words.Count; i++)
+                {
+                    texts.Add(line.Words[i].Text);
+                    _lyricWordStarts.Add(line.Words[i].Time);
+                    _lyricWordEnds.Add(i + 1 < line.Words.Count
+                        ? line.Words[i + 1].Time : lineEnd);
                 }
             }
-            if (string.IsNullOrEmpty(current) && string.IsNullOrEmpty(next))
+            else
             {
-                LyricsPanel.Visibility = Visibility.Collapsed;
-                return;
+                foreach (string word in line.Text.Split(' '))
+                    if (word.Length > 0) texts.Add(word + " ");
+                if (texts.Count > 0)
+                    texts[texts.Count - 1] =
+                        texts[texts.Count - 1].TrimEnd();
+                // A long gap usually means the singing stops early, so
+                // cap the fill instead of crawling to the next line.
+                double span = Math.Min(lineEnd - line.Time,
+                    Math.Max(1.5, line.Text.Length * 0.09));
+                double totalWeight = 0;
+                foreach (string t in texts)
+                    totalWeight += t.Trim().Length + 2;
+                double at = line.Time;
+                foreach (string t in texts)
+                {
+                    double length = span * (t.Trim().Length + 2)
+                        / Math.Max(1, totalWeight);
+                    _lyricWordStarts.Add(at);
+                    _lyricWordEnds.Add(at + length);
+                    at += length;
+                }
             }
-            LyricCurrent.Text = current;
-            LyricNext.Text = next;
-            LyricsPanel.Visibility = Visibility.Visible;
-            LyricsPanel.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(220)));
+
+            foreach (string text in texts)
+            {
+                var run = new Run(text) { Foreground = Brushes.White };
+                _lyricRuns.Add(run);
+                LyricCurrent.Inlines.Add(run);
+            }
+        }
+
+        private double LineEnd(int index)
+        {
+            for (int i = index + 1; i < _lyrics.Count; i++)
+                if (_lyrics[i].Time > _lyrics[index].Time)
+                    return _lyrics[i].Time;
+            return _musicDuration > _lyrics[index].Time
+                ? _musicDuration : _lyrics[index].Time + 4;
+        }
+
+        private void PaintKaraoke(double pos)
+        {
+            if (_lyricRuns.Count == 0) return;
+            Color accent = AccentValue();
+            if (_karaokeBrush == null || _karaokeColor != accent)
+            {
+                _karaokeColor = accent;
+                _karaokeBrush = new SolidColorBrush(accent);
+            }
+            for (int i = 0; i < _lyricRuns.Count; i++)
+            {
+                double start = _lyricWordStarts[i];
+                double end = Math.Max(start + 0.05, _lyricWordEnds[i]);
+                double fraction = Math.Clamp(
+                    (pos - start) / (end - start), 0, 1);
+                if (fraction >= 1)
+                    _lyricRuns[i].Foreground = _karaokeBrush;
+                else if (fraction <= 0)
+                    _lyricRuns[i].Foreground = Brushes.White;
+                else
+                {
+                    // Hard stop partway through the word being sung.
+                    var fill = new LinearGradientBrush
+                    {
+                        StartPoint = new Point(0, 0),
+                        EndPoint = new Point(1, 0),
+                    };
+                    fill.GradientStops.Add(
+                        new GradientStop(accent, 0));
+                    fill.GradientStops.Add(
+                        new GradientStop(accent, fraction));
+                    fill.GradientStops.Add(
+                        new GradientStop(Colors.White, fraction));
+                    fill.GradientStops.Add(
+                        new GradientStop(Colors.White, 1));
+                    _lyricRuns[i].Foreground = fill;
+                }
+            }
         }
 
         private static string FormatTime(double seconds)
