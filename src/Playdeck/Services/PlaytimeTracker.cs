@@ -9,8 +9,6 @@ using Playdeck.Models;
 
 namespace Playdeck.Services
 {
-    // Checks running processes once a minute and credits playtime.
-    // Roblox time goes to the place in the newest player log.
     public class PlaytimeTracker
     {
         private readonly Func<List<GameEntry>> _games;
@@ -59,7 +57,6 @@ namespace Playdeck.Services
                     bool isRunning = running.Contains(proc);
                     if (game.Kind == "roblox")
                     {
-                        // No readable log, no credit. Don't guess.
                         isRunning = robloxRunning && _robloxPlaceId > 0
                             && game.RobloxPlaceId == _robloxPlaceId;
                     }
@@ -80,7 +77,6 @@ namespace Playdeck.Services
                     else if (isRunning && _sessionStart.TryGetValue(game.Id, out var since)
                         && (DateTime.UtcNow - since).TotalMinutes >= 5)
                     {
-                        // Bank long sessions as we go so a crash loses little.
                         Credit(game, since, DateTime.UtcNow);
                         _sessionStart[game.Id] = DateTime.UtcNow;
                         changed = true;
@@ -99,7 +95,6 @@ namespace Playdeck.Services
             string day = end.ToString("yyyy-MM-dd");
             game.MinutesByDay.TryGetValue(day, out double existing);
             game.MinutesByDay[day] = existing + minutes;
-            // Keep the day map from growing forever.
             var cutoff = DateTime.UtcNow.Date.AddDays(-60);
             foreach (string key in game.MinutesByDay.Keys.ToList())
             {
@@ -138,7 +133,6 @@ namespace Playdeck.Services
                     FileAccess.Read, FileShare.ReadWrite))
                 using (var reader = new StreamReader(stream))
                 {
-                    // Only the tail matters, logs can be big.
                     if (stream.Length > 512 * 1024) stream.Seek(-512 * 1024, SeekOrigin.End);
                     text = reader.ReadToEnd();
                 }

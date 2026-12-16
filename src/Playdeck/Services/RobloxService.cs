@@ -204,7 +204,6 @@ namespace Playdeck.Services
                 if (string.IsNullOrEmpty(g.ThumbUrl)) g.ThumbUrl = g.IconUrl;
                 if (string.IsNullOrEmpty(g.IconUrl)) g.IconUrl = g.ThumbUrl;
             }
-            // Thumbnails can come back Pending while Roblox renders them.
             if (attempt == 0 && games.Any(g => string.IsNullOrEmpty(g.ThumbUrl)))
             {
                 await Task.Delay(1500);
@@ -235,7 +234,6 @@ namespace Playdeck.Services
             }
             if (universeIds.Count == 0) return result;
             var games = await GetGamesAsync(universeIds.Take(24));
-            // Keep search order, the details endpoint does not promise it.
             foreach (long uid in universeIds)
             {
                 var g = games.FirstOrDefault(x => x.UniverseId == uid);
@@ -264,8 +262,6 @@ namespace Playdeck.Services
             return await GetGamesAsync(universeIds);
         }
 
-        // Recently played comes from the home feed's Continue row. If
-        // Roblox changes that call this just returns nothing.
         public async Task<List<RobloxGameInfo>> GetRecentlyPlayedAsync()
         {
             var universeIds = new List<long>();

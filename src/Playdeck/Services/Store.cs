@@ -85,7 +85,6 @@ namespace Playdeck.Services
             catch { return ""; }
         }
 
-        // Reads the Watchblox login blob live. Read only, never writes there.
         public static string ReadWatchbloxCookie()
         {
             try

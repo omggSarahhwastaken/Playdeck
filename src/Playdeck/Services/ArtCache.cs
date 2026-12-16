@@ -43,12 +43,6 @@ namespace Playdeck.Services
             catch { return ""; }
         }
 
-        // In-memory cache, bounded by decoded bytes, not count.
-        // A hero at 1920 wide is about 8 MB decoded, so a count
-        // limit let dozens of heroes pile up while switching
-        // games. Heroes get their own tiny cache (current plus
-        // previous), tiles share a byte budget. Art on disk stays
-        // the source of truth, evicted art just decodes again.
         private class Entry
         {
             public BitmapImage Image;
@@ -70,8 +64,6 @@ namespace Playdeck.Services
             CacheOrder.Clear();
         }
 
-        // After selection settles: keep only the settled hero and
-        // shrink tile art to what is on screen.
         public static void Trim(string keepHeroFile)
         {
             var drop = new List<string>();
@@ -113,11 +105,6 @@ namespace Playdeck.Services
             }
         }
 
-        // Decode at display size, never below it. The canvas is
-        // 1920 wide and scaled to the screen, so a slot that takes
-        // N canvas pixels needs N times the screen scale in real
-        // pixels. Bigger source files get capped there, smaller
-        // ones decode at their natural size. No quality loss.
         private static int DecodeWidthFor(string slot)
         {
             double scale = 1;
@@ -188,7 +175,6 @@ namespace Playdeck.Services
             catch { return null; }
         }
 
-        // Best art we have for a slot, falls back so tiles aren't empty.
         public static BitmapImage For(GameEntry game, string slot)
         {
             if (game == null) return null;

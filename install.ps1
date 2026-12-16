@@ -1,12 +1,5 @@
-# Playdeck one-line installer.
-# Friends install by pasting this into PowerShell (no GitHub browsing, no unzip):
-#   irm https://raw.githubusercontent.com/omggSarahhwastaken/Playdeck/main/install.ps1 | iex
-# The script downloads the latest release installer into Downloads,
-# checks it against the published SHA-256, then runs it. The installer
-# asks for admin (UAC prompt) when it needs to write to Program Files.
 $ErrorActionPreference = 'Stop'
 
-# Same version file the app's own updater reads.
 $manifestUrl = 'https://gist.githubusercontent.com/omggSarahhwastaken/798dbc84ca3e9e85ee8c530b50a9ded9/raw/playdeck-version.json'
 $releasesUrl = 'https://github.com/omggSarahhwastaken/Playdeck/releases'
 
@@ -35,8 +28,6 @@ if ($expectedHash) {
     Write-Host "Checksum verified."
 }
 
-# The file is verified above, so clear the mark-of-the-web that
-# browsers and downloads put on it.
 Unblock-File -Path $installer -ErrorAction SilentlyContinue
 
 Write-Host 'Running installer...'

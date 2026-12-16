@@ -10,7 +10,6 @@
         <SolidColorBrush x:Key="AccentBrush" Color="#14B8A6"/>
         <SolidColorBrush x:Key="AccentSoftBrush" Color="#2E14B8A6"/>
         <SolidColorBrush x:Key="AccentPressedBrush" Color="#4D14B8A6"/>
-        <!-- plain text menu row, no button box -->
         <Style x:Key="SceneMenuButton" TargetType="Button">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="#C7D0D8"/>
@@ -76,7 +75,6 @@
             </Rectangle>
             <Rectangle x:Name="BgDimExtra" Fill="#0A0E13" Opacity="0"/>
 
-            <!-- top bar -->
             <Button x:Name="MenuButton" Style="{StaticResource GhostButton}" Panel.ZIndex="60"
                     HorizontalAlignment="Left" VerticalAlignment="Top"
                     Margin="28,24,0,0" Padding="10" Click="MenuButton_Click"
@@ -126,7 +124,6 @@
                            VerticalAlignment="Center" Margin="22,0,0,0"/>
             </StackPanel>
 
-            <!-- game row -->
             <Grid x:Name="TileRow" Margin="346,110,0,0" Height="440"
                   VerticalAlignment="Top" HorizontalAlignment="Left" Width="1590"
                   ClipToBounds="False">
@@ -134,7 +131,6 @@
                             VerticalAlignment="Center" ClipToBounds="False"/>
             </Grid>
 
-            <!-- name and playtime -->
             <StackPanel x:Name="MetaPanel" Margin="346,538,0,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top">
                 <TextBlock x:Name="HeroName" FontSize="54" FontWeight="Bold">
@@ -176,11 +172,9 @@
                             Margin="0,8,0,0" Visibility="Collapsed"/>
             </StackPanel>
 
-            <!-- left rows rail -->
             <StackPanel x:Name="RailPanel" Margin="38,330,0,0" Width="262"
                         HorizontalAlignment="Left" VerticalAlignment="Top"/>
 
-            <!-- expanded row -->
             <StackPanel x:Name="ExpandedPanel" Margin="346,614,40,0"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Visibility="Collapsed" ClipToBounds="False">
@@ -194,7 +188,6 @@
                 </ScrollViewer>
             </StackPanel>
 
-            <!-- music player, bottom left -->
             <Border x:Name="MusicPanel" Width="262" Height="148"
                     HorizontalAlignment="Left" VerticalAlignment="Top"
                     Margin="24,908,0,0" BorderBrush="#59FFFFFF"
@@ -323,7 +316,6 @@
                 </Grid>
             </Border>
 
-            <!-- synced lyrics, right of the music player -->
             <StackPanel x:Name="LyricsPanel" Margin="316,912,0,0" Width="1180"
                         HorizontalAlignment="Left" VerticalAlignment="Top"
                         Visibility="Collapsed">
@@ -345,7 +337,6 @@
                 </TextBlock>
             </StackPanel>
 
-            <!-- empty state -->
             <StackPanel x:Name="EmptyPanel" HorizontalAlignment="Center"
                         VerticalAlignment="Center" Visibility="Collapsed">
                 <TextBlock Text="No games yet" FontSize="44" FontWeight="Bold"
@@ -363,7 +354,6 @@
                 </StackPanel>
             </StackPanel>
 
-            <!-- friends, part of the scene, fades in from the right -->
             <Grid x:Name="FriendsPanel" Visibility="Collapsed" Opacity="0"
                   MouseDown="Overlay_MouseDown">
                 <Rectangle x:Name="FriendsShade">
@@ -396,7 +386,6 @@
                 </StackPanel>
             </Grid>
 
-            <!-- menu, part of the scene, fades in from the left -->
             <Grid x:Name="MenuPanel" Visibility="Collapsed" Opacity="0"
                   MouseDown="Overlay_MouseDown">
                 <Rectangle x:Name="MenuShade">
@@ -451,13 +440,10 @@
                 </StackPanel>
             </Grid>
 
-
-            <!-- tiny vitals, bottom right, off by default -->
             <TextBlock x:Name="VitalsText" FontSize="13" Foreground="#9AA4AE"
                        HorizontalAlignment="Right" VerticalAlignment="Bottom"
                        Margin="0,0,28,22" Visibility="Collapsed"/>
 
-            <!-- settings, same drawer as the menu -->
             <Grid x:Name="SettingsPanel" Visibility="Collapsed" Opacity="0"
                   MouseDown="Overlay_MouseDown">
                 <Rectangle x:Name="SettingsShade">
@@ -488,7 +474,6 @@
                 </StackPanel>
             </Grid>
 
-            <!-- whats new, drawer from the left -->
             <Grid x:Name="WhatsNewPanel" Visibility="Collapsed" Opacity="0"
                   MouseDown="Overlay_MouseDown">
                 <Rectangle>
@@ -515,7 +500,6 @@
                 </StackPanel>
             </Grid>
 
-            <!-- game menu, plain rows over a dim fade -->
             <Grid x:Name="GameMenuPanel" Visibility="Collapsed" Opacity="0"
                   MouseDown="Overlay_MouseDown">
                 <Rectangle Fill="#660A0E13"/>
@@ -523,7 +507,6 @@
                             HorizontalAlignment="Left" VerticalAlignment="Top"/>
             </Grid>
 
-            <!-- dialog overlay -->
             <Grid x:Name="DialogOverlay" Background="#B3000000" Visibility="Collapsed">
                 <Border Width="640" MaxHeight="860" HorizontalAlignment="Center"
                         VerticalAlignment="Center" Background="#E6171D25"
@@ -534,7 +517,6 @@
                 </Border>
             </Grid>
 
-            <!-- toast -->
             <Border x:Name="Toast" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                     Margin="0,0,0,44" Background="#E6171D25" BorderBrush="#2E3742"
                     BorderThickness="1" CornerRadius="8" Padding="20,12"
@@ -542,7 +524,6 @@
                 <TextBlock x:Name="ToastText" FontSize="16"/>
             </Border>
 
-            <!-- intro -->
             <Grid x:Name="IntroOverlay" Background="#0A0E13">
                 <Canvas x:Name="IntroCanvas" Width="640" Height="460"
                         HorizontalAlignment="Center" VerticalAlignment="Center">

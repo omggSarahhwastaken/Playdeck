@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Build PlaydeckSetup_x64.exe.
-
-Zips the publish folder, compiles installer.c with zig, and appends
-the zip to the exe: [exe][zip][u64 LE zip size][b"PDCKINST"].
-
-Usage:
-    python3 build_installer.py <repo_root> <zig> <out_exe>
-        --payload-dir <publish dir> --native-dll-dir <build dir>
-
-The native WPF DLLs have to sit beside Playdeck.exe in the payload.
-The copies the single-file exe extracts itself fail to load on some
-machines, and the installer wipes the install folder every time.
-"""
 import os
 import struct
 import subprocess
@@ -20,14 +7,11 @@ import zipfile
 
 MAGIC = b"PDCKINST"
 
-
 NATIVE_DLLS = ["D3DCompiler_47_cor3.dll", "PenImc_cor3.dll",
                "PresentationNative_cor3.dll", "vcruntime140_cor3.dll",
                "wpfgfx_cor3.dll"]
 
-
 def native_dll_files(dll_dir):
-    """Top-level *_cor3.dll files + app.ico from a build output dir."""
     found = []
     try:
         entries = os.listdir(dll_dir)
@@ -39,13 +23,11 @@ def native_dll_files(dll_dir):
             found.append((full, fn))
     return found
 
-
 def make_payload(repo_root, skip_files=(), extra=()):
     names = []
     for dirpath, dirnames, filenames in os.walk(repo_root):
         dirnames[:] = [d for d in dirnames if d not in (".git", "bin", "obj")]
         for fn in filenames:
-            # Never embed build leftovers or the installer output itself.
             if fn in skip_files or fn.endswith(".pdb"):
                 continue
             full = os.path.join(dirpath, fn)
@@ -67,9 +49,7 @@ def make_payload(repo_root, skip_files=(), extra=()):
             z.write(full, rel.replace(os.sep, "/"))
     return bio.getvalue(), [r for _, r in names]
 
-
 def app_version(repo_root):
-    """Read <Version> from the csproj so the installer reports it honestly."""
     import re
     csproj = os.path.join(repo_root, "src", "Playdeck", "Playdeck.csproj")
     try:
@@ -80,14 +60,7 @@ def app_version(repo_root):
         pass
     return "1.0.0"
 
-
 def build_resources(repo_root, here, version):
-    """Compile icon + version info + manifest into a COFF object.
-
-    An installer with no icon, no version info and no manifest looks
-    anonymous to Windows and antivirus heuristics, so these are not
-    optional. Returns the object path, or None on failure.
-    """
     import shutil
     windres = None
     for cand in ("llvm-windres", "llvm-windres-23", "llvm-windres-22",
@@ -173,7 +146,6 @@ def build_resources(repo_root, here, version):
     print(f"resources: icon + version {version} + manifest")
     return obj
 
-
 def main(argv):
     args = argv[1:]
     payload_dir = None
@@ -248,13 +220,10 @@ def main(argv):
             os.remove(os.path.join(here, junk))
         except OSError:
             pass
-    # The resource section must be present, or the installer is back
-    # to looking anonymous.
     _pe = struct.unpack_from("<I", exe, 0x3c)[0]
     _rsrc = struct.unpack_from("<II", exe, _pe + 24 + 112 + 16)
     assert _rsrc[1] > 0, "installer has no resource section!"
     print(f"resource section: {_rsrc[1]} bytes")
-    # zig leaves a .pdb next to the exe, drop it
     pdb_tmp = os.path.splitext(exe_tmp)[0] + ".pdb"
     if os.path.exists(pdb_tmp):
         os.remove(pdb_tmp)
@@ -265,7 +234,6 @@ def main(argv):
         f.write(struct.pack("<Q", len(payload)))
         f.write(MAGIC)
 
-    # verify footer
     with open(out_exe, "rb") as f:
         f.seek(-16, os.SEEK_END)
         footer = f.read(16)
@@ -276,7 +244,6 @@ def main(argv):
     assert total == len(exe) + len(payload) + 16
     print(f"OK: {out_exe} ({total} bytes, exe={len(exe)} payload={len(payload)})")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

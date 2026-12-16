@@ -6,12 +6,6 @@ using System.Threading;
 
 namespace Playdeck.Services
 {
-    // Real equalizer levels from actual audio. When Spotify is the
-    // media source this captures only the Spotify process tree with
-    // WASAPI process loopback. Otherwise, or if that fails, it
-    // falls back to loopback of the default output device. If both
-    // fail the bars stay flat. Nothing is recorded, stored or sent
-    // anywhere, samples live in one small ring buffer.
     public class AudioEq
     {
         public event Action<float[]> Levels;
@@ -94,7 +88,6 @@ namespace Playdeck.Services
                     return;
                 }
 
-                // AUDCLNT_STREAMFLAGS_LOOPBACK | EVENTCALLBACK
                 const uint flags = 0x00020000 | 0x00040000;
                 IntPtr fmt = formatPtr;
                 if (fmt == IntPtr.Zero)
@@ -289,8 +282,6 @@ namespace Playdeck.Services
             }
         }
 
-        // ---- WASAPI activation ----
-
         [StructLayout(LayoutKind.Sequential)]
         private struct WaveFormat
         {
@@ -371,7 +362,7 @@ namespace Playdeck.Services
                 Marshal.StructureToPtr(activation, paramsPtr, false);
                 var variant = new PropVariant
                 {
-                    Vt = 65, // VT_BLOB
+                    Vt = 65,
                     BlobSize = (uint)Marshal.SizeOf<ActivationParams>(),
                     BlobData = paramsPtr,
                 };
@@ -445,7 +436,6 @@ namespace Playdeck.Services
                 format = Marshal.PtrToStructure<WaveFormat>(formatPtr);
                 if (format.Tag == 65534 && format.ExtraSize >= 22)
                 {
-                    // SubFormat GUID starts with the real format tag.
                     format.Tag = (ushort)Marshal.ReadInt16(formatPtr, 24);
                 }
                 return client;
@@ -457,9 +447,6 @@ namespace Playdeck.Services
                 if (enumerator != IntPtr.Zero) Marshal.Release(enumerator);
             }
         }
-
-        // ---- raw vtable calls, RCW query interface is unreliable
-        // on process loopback objects ----
 
         private static T Vtable<T>(IntPtr obj, int slot) where T : Delegate
         {

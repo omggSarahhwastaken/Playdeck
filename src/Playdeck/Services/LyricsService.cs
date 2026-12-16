@@ -17,7 +17,6 @@ namespace Playdeck.Services
         public string Text = "";
     }
 
-    // Synced lyrics from LRCLIB, cached on disk per track.
     public static class LyricsService
     {
         private static readonly HttpClient Http = MakeClient();

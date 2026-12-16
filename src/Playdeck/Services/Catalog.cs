@@ -10,14 +10,11 @@ namespace Playdeck.Services
         public string Name = "";
         public string[] ExeNames = Array.Empty<string>();
         public long SteamAppId;
-        // When set, the exe only counts if its full path contains this.
-        // For generic exe names that other games also use.
         public string PathHint = "";
         public string ArtWideUrl = "";
         public string ArtPortraitUrl = "";
     }
 
-    // Games the scanner knows by exe name.
     public static class Catalog
     {
         public static readonly List<CatalogEntry> All = new List<CatalogEntry>

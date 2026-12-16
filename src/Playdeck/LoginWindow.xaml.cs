@@ -8,7 +8,6 @@ using Playdeck.Services;
 
 namespace Playdeck
 {
-    // Roblox login page. Hands the session cookie back when it shows up.
     public partial class LoginWindow : Window
     {
         public string SessionCookie { get; private set; }

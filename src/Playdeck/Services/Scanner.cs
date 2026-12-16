@@ -90,7 +90,6 @@ namespace Playdeck.Services
             return "";
         }
 
-        // Steam games from the appmanifest files in each library.
         public static List<FoundGame> ScanSteam()
         {
             var found = new List<FoundGame>();
@@ -112,7 +111,7 @@ namespace Playdeck.Services
                         if (appId <= 0 || string.IsNullOrEmpty(name)) continue;
                         if (appId == 228980 || appId == 1070560 || appId == 1391110
                             || appId == 1628350 || appId == 2180100 || appId == 1493710)
-                            continue; // Steamworks / Proton / runtimes, not games
+                            continue;
                         string dir = Path.Combine(steamapps, "common", installDir);
                         var entry = Catalog.BySteamAppId(appId);
                         string exe = entry != null ? FindExeIn(dir, entry.ExeNames, 3) : "";
@@ -130,8 +129,6 @@ namespace Playdeck.Services
             return found;
         }
 
-        // App ids with a Steam update waiting, from the local
-        // appmanifest StateFlags. No network, no login.
         public static HashSet<long> SteamUpdatesPending()
         {
             var pending = new HashSet<long>();
@@ -149,8 +146,6 @@ namespace Playdeck.Services
                         string text = File.ReadAllText(manifest);
                         long appId = ParseLong(text, "appid");
                         long flags = ParseLong(text, "StateFlags");
-                        // update required, running, paused, started,
-                        // downloading, or stopping
                         const long updateBits = 2 | 256 | 512 | 1024 | 131072 | 1048576;
                         if (appId > 0 && (flags & updateBits) != 0)
                             pending.Add(appId);
@@ -161,14 +156,10 @@ namespace Playdeck.Services
             return pending;
         }
 
-        // A download is actually moving right now. Paused and
-        // update-waiting do not count, so the PC can still sleep.
         public static bool DownloadActive()
         {
             try
             {
-                // update running, update started, preallocating,
-                // downloading, staging, committing
                 const long activeBits = 256 | 1024 | 131072 | 262144
                     | 524288 | 1048576;
                 foreach (string lib in SteamLibraryFolders())
@@ -217,8 +208,6 @@ namespace Playdeck.Services
             return false;
         }
 
-        // Every Steam game that still has a manifest and an install
-        // folder, keyed by app id. Used to check for missing games.
         public static Dictionary<long, SteamInstall> SteamInstalls()
         {
             var installs = new Dictionary<long, SteamInstall>();
@@ -251,7 +240,6 @@ namespace Playdeck.Services
             return installs;
         }
 
-        // Epic installs from the launcher manifests, when they exist.
         public static List<EpicInstall> EpicInstalls()
         {
             var installs = new List<EpicInstall>();
@@ -345,14 +333,12 @@ namespace Playdeck.Services
                 @"C:\Games", @"D:\Games", @"E:\Games",
                 @"C:\Epic Games", @"D:\Epic Games",
             };
-            // Epic install manifests point at real install folders.
             foreach (var epic in EpicInstalls())
                 if (Directory.Exists(epic.InstallLocation))
                     roots.Add(epic.InstallLocation);
             return roots.Where(Directory.Exists).Distinct(StringComparer.OrdinalIgnoreCase);
         }
 
-        // Known-exe scan of the usual places. Fast.
         public static List<FoundGame> ScanCommon(CancellationToken cancel, Action<string> progress)
         {
             var found = new List<FoundGame>();
@@ -366,7 +352,6 @@ namespace Playdeck.Services
             return found;
         }
 
-        // Full drive sweep. Slow, opt-in, skips system folders.
         public static List<FoundGame> ScanAllDrives(CancellationToken cancel, Action<string> progress)
         {
             var found = new List<FoundGame>();

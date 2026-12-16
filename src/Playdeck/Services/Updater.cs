@@ -19,14 +19,12 @@ namespace Playdeck.Services
 
     public static class Updater
     {
-        // playdeck-version.json in a gist. version, download url, sha256.
         private const string ManifestUrl =
             "https://gist.githubusercontent.com/omggSarahhwastaken/798dbc84ca3e9e85ee8c530b50a9ded9/raw/playdeck-version.json";
 
         public static string CurrentVersion =>
             Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.1.1";
 
-        // Null when up to date or the check failed.
         public static async Task<UpdateInfo> CheckAsync()
         {
             try
@@ -54,8 +52,6 @@ namespace Playdeck.Services
             }
         }
 
-        // Downloads the installer, checks it, runs it. The _update in the
-        // name tells the installer to reopen Playdeck when it is done.
         public static async Task<bool> DownloadAndRunAsync(UpdateInfo info)
         {
             string tmp = Path.Combine(Path.GetTempPath(), "PlaydeckSetup_update.exe");

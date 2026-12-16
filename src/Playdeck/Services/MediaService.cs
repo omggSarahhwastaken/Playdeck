@@ -18,7 +18,6 @@ namespace Playdeck.Services
         public string SourceAppId = "";
     }
 
-    // Now playing from the Windows media controls (Spotify etc).
     public class MediaService
     {
         private GlobalSystemMediaTransportControlsSessionManager _manager;

@@ -94,9 +94,6 @@ namespace Playdeck
             BgLayer.RenderTransformOrigin = new Point(0.5, 0.5);
             _panTimer.Interval = TimeSpan.FromMilliseconds(33);
             _panTimer.Tick += (s2, e2) => StepParallax();
-            // Rapid switching should not decode every hero it
-            // passes. Only the game still picked after a beat
-            // gets its background decoded.
             _heroTimer.Interval = TimeSpan.FromMilliseconds(120);
             _heroTimer.Tick += (s2, e2) =>
             {
@@ -145,8 +142,6 @@ namespace Playdeck
             };
         }
 
-        // Always open fullscreen on the main monitor, wherever the
-        // cursor is or wherever it was closed last time.
         private void OpenOnPrimaryMonitor()
         {
             WindowState = WindowState.Normal;
@@ -216,15 +211,12 @@ namespace Playdeck
 
             if (!_data.Settings.VitalsDefaultMigrated)
             {
-                // Vitals are on by default now, including old installs.
                 _data.Settings.ShowVitals = true;
                 _data.Settings.VitalsDefaultMigrated = true;
                 Store.Save(_data);
             }
             if (!_data.Settings.AccentDefaultMigrated)
             {
-                // Teal is the default accent now. Purple was only the
-                // old default, nobody picked it, so move those over.
                 if (_data.Settings.AccentColor == "Purple")
                     _data.Settings.AccentColor = "Teal";
                 _data.Settings.AccentDefaultMigrated = true;
@@ -232,9 +224,6 @@ namespace Playdeck
             }
             if (!_data.Settings.LaunchDefaultsMigrated)
             {
-                // Minimize on launch and start with Windows are the
-                // defaults now, including old installs. One time only,
-                // after this the Settings choices stick.
                 _data.Settings.OnGameLaunch = "Minimize";
                 _data.Settings.StartWithWindows = true;
                 _data.Settings.LaunchDefaultsMigrated = true;
@@ -317,7 +306,6 @@ namespace Playdeck
             ClockText.Text = DateTime.Now.ToString(
                 _data.Settings.Clock24 ? "HH:mm" : "h:mm tt");
         }
-
 
         private void PlayIntro()
         {
@@ -423,7 +411,6 @@ namespace Playdeck
             IntroOverlay.Visibility = Visibility.Collapsed;
         }
 
-
         private void RenderAll()
         {
             bool empty = OrderedGames().Count == 0;
@@ -460,8 +447,6 @@ namespace Playdeck
             ApplySelectionStyle();
         }
 
-        // The selected tile grows where it sits. Origin is clamped so
-        // the grown tile never runs off the edge of the screen.
         private void ApplySelectionStyle()
         {
             int i = 0;
@@ -516,8 +501,6 @@ namespace Playdeck
             }
         }
 
-        // Hover only picks the game for the hero. The strip stays put,
-        // scrolling is wheel, keys and controller only.
         private void HoverSelect(GameEntry game)
         {
             if (PanelOpen) return;
@@ -554,15 +537,12 @@ namespace Playdeck
 
         private void ApplyAccent()
         {
-            // XAML resource brushes are frozen, so swap in fresh ones
-            // instead of changing the color on the shared brush.
             try
             {
                 SetAccentBrushes(AccentValue());
             }
             catch
             {
-                // Never let a bad accent setting stop the app opening.
                 try { SetAccentBrushes(Color.FromRgb(0x14, 0xB8, 0xA6)); }
                 catch { }
             }
@@ -589,8 +569,6 @@ namespace Playdeck
                 new SolidColorBrush(c);
         }
 
-        // Grow the hovered tile in place. Transform only, so neighbors
-        // never move and the strip never scrolls.
         private void GrowTile(FrameworkElement tile, double scale, double originX = 0.5)
         {
             var grow = new ScaleTransform(1, 1);
@@ -637,9 +615,6 @@ namespace Playdeck
             clear.Tick += (s, e) =>
             {
                 clear.Stop();
-                // Only the visible hero stays in memory. Timer, not
-                // animation Completed, because a replaced animation
-                // never raises Completed and kept the old bitmap.
                 if (seq == _crossfadeSeq && hide.Opacity < 0.05)
                     hide.Source = null;
             };
@@ -681,8 +656,6 @@ namespace Playdeck
             }
         }
 
-        // Frosted drawer backdrop. A tiny copy of the current art,
-        // stretched back up, reads as blur and costs almost nothing.
         private void ShowDrawerBlur()
         {
             try
@@ -703,7 +676,6 @@ namespace Playdeck
             }
             catch
             {
-                // Dim shade alone still looks fine.
             }
         }
 
@@ -726,12 +698,6 @@ namespace Playdeck
             BgBlur.BeginAnimation(OpacityProperty, fade);
         }
 
-        // Playdeck sits in the background while a game runs, so it
-        // should hold as little as possible then. Unfocused: timers
-        // and animations stop, working set gets trimmed. Minimized:
-        // all art is released too and reloads from the disk cache
-        // when the window comes back. Playtime tracking keeps
-        // running either way.
         private void GoIdle()
         {
             _heroTimer.Stop();
@@ -895,7 +861,6 @@ namespace Playdeck
                 return;
             try
             {
-                // Small pause so fast hovering does not spam requests.
                 await Task.Delay(350, cancel);
                 var info = await GameInfo.GetAsync(game, cancel);
                 if (seq != _infoSeq || _selected != game || !IsActive)
@@ -1147,24 +1112,12 @@ namespace Playdeck
             }
         }
 
-        // The scene is a fixed 1920x1080 canvas scaled by the Viewbox,
-        // so these numbers hold at any screen size. Collapsed keeps the
-        // original spots. Expanded shifts the tile row and name up so
-        // the row label, cards and empty message all clear the name and
-        // playtime line instead of landing on top of them.
-        // Collapsed: tile row 110, name 538. Expanded, in canvas
-        // pixels: grown large tile 101 to 459, name 490 to 554,
-        // playtime 562 to 586, row label 614 to 643, cards 665 to
-        // 931 (grown card 641 to 955), music 908 to 1056 at left,
-        // vitals start around 1042. Nothing overlaps.
         private void LayoutScene(bool expanded)
         {
             MoveTo(TileRow, new Thickness(346, expanded ? 60 : 110, 0, 0));
             MoveTo(MetaPanel, new Thickness(346, expanded ? 490 : 538, 0, 0));
             MoveTo(ExpandedPanel, new Thickness(346, 614, 40, 0));
             if (expanded) LyricsPanel.Visibility = Visibility.Collapsed;
-            // Description, live line and friends only fit with the
-            // row collapsed. Expanded bands stay clear without them.
             var infoVis = expanded ? Visibility.Collapsed : Visibility.Visible;
             HeroDesc.Visibility = string.IsNullOrEmpty(HeroDesc.Text)
                 ? Visibility.Collapsed : infoVis;
@@ -1274,7 +1227,6 @@ namespace Playdeck
             return panel;
         }
 
-        // Right click menu in the same plain style as the drawers.
         private void ShowGameMenu(GameEntry game, MouseButtonEventArgs e)
         {
             _menuGame = game;
@@ -1417,7 +1369,6 @@ namespace Playdeck
             }));
         }
 
-
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
@@ -1517,7 +1468,6 @@ namespace Playdeck
             if (st.LastSeenVersion == current) return;
             if (!st.FirstRunDone)
             {
-                // Fresh install, nothing to catch up on.
                 st.LastSeenVersion = current;
                 Store.Save(_data);
                 return;
@@ -1670,9 +1620,6 @@ namespace Playdeck
             public string Note = "";
         }
 
-        // True when the file is there. Anything odd, a dead drive, no
-        // permission, a path that makes no sense, counts as missing
-        // and says why.
         private bool PathExists(string path, out string note)
         {
             note = "";
@@ -1704,8 +1651,6 @@ namespace Playdeck
                 {
                     if (steam.TryGetValue(game.SteamAppId, out var install))
                     {
-                        // Steam still has it. Quietly fix a stale exe
-                        // path if the real one is easy to find.
                         if (!string.IsNullOrEmpty(game.ExePath)
                             && !PathExists(game.ExePath, out _))
                         {
@@ -1742,7 +1687,6 @@ namespace Playdeck
                     continue;
                 }
                 if (PathExists(game.ExePath, out string note)) continue;
-                // Epic may have moved it. Say so, re-find can use it.
                 var moved = epic.FirstOrDefault(e =>
                     !string.IsNullOrEmpty(e.LaunchExe)
                     && PathExists(e.LaunchExe, out _)
@@ -1879,8 +1823,6 @@ namespace Playdeck
             buttons.FirstOrDefault()?.Focus();
         }
 
-        // Point a missing game at where it really is now. Playtime,
-        // favorites, rows and art all stay as they are.
         private bool RefindGame(GameEntry game)
         {
             if (game.Kind == "steam" && game.SteamAppId > 0)
@@ -2002,9 +1944,6 @@ namespace Playdeck
             }
         }
 
-
-        // Keys and controller only move the selection. The strip
-        // scrolls on mouse wheel and nothing else.
         private void MoveSelection(int dir, bool scrollStrip = false,
             bool ensureVisible = false)
         {
@@ -2058,7 +1997,6 @@ namespace Playdeck
             if (DialogOverlay.Visibility == Visibility.Visible) return;
             if (PanelOpen) return;
             if (SearchBox.IsKeyboardFocused) return;
-            // Type anywhere to search.
             string text = e.Key.ToString();
             if (e.Key >= Key.A && e.Key <= Key.Z || e.Key >= Key.D0 && e.Key <= Key.D9
                 || e.Key == Key.Space)
@@ -2184,8 +2122,6 @@ namespace Playdeck
             if (show && panel == FriendsPanel) _ = RefreshFriendsAsync();
         }
 
-        // Panels are drawers. The content slides out from its edge of
-        // the screen while the shade dims the scene behind it.
         private (FrameworkElement Content, FrameworkElement Shade, double From)
             PanelParts(Grid panel)
         {
@@ -2196,8 +2132,6 @@ namespace Playdeck
 
         private void OpenPanel(Grid panel)
         {
-            // Music player never moves or hides. The drawer shade
-            // is strong enough on the left to cover it cleanly.
             ShowDrawerBlur();
             panel.Tag = null;
             panel.Visibility = Visibility.Visible;
@@ -2212,7 +2146,6 @@ namespace Playdeck
                 {
                     EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
                 });
-            // Rows reveal one after another as the drawer opens.
             if (content is StackPanel stack)
             {
                 int i = 0;
@@ -2289,7 +2222,6 @@ namespace Playdeck
 
         private void Overlay_MouseDown(object sender, MouseButtonEventArgs e)
         {
-            // Clicks on a row do their thing, clicks anywhere else close.
             var node = e.OriginalSource as DependencyObject;
             while (node != null && !(node is Button))
                 node = VisualTreeHelper.GetParent(node);
@@ -2377,7 +2309,6 @@ namespace Playdeck
             _toastTimer.Stop();
             _toastTimer.Start();
         }
-
 
         private TaskCompletionSource<bool> _dialogResult;
 
@@ -2476,7 +2407,6 @@ namespace Playdeck
                 panel.Children.Add(DialogButtons(("OK", true, () => CloseDialog(true))));
             });
         }
-
 
         private async void Scan_Click(object sender, RoutedEventArgs e)
         {
@@ -3029,7 +2959,6 @@ namespace Playdeck
             });
         }
 
-
         private async Task RestoreLoginAsync()
         {
             try
@@ -3335,7 +3264,6 @@ namespace Playdeck
             }
         }
 
-
         private void ApplySettings()
         {
             var st = _data.Settings;
@@ -3599,9 +3527,6 @@ namespace Playdeck
             catch { }
         }
 
-        // Only shows when a drive that holds games, or the system
-        // drive, is under 10% free or under 25 GB free. Checked at
-        // most once a minute, the rest of vitals runs every 2s.
         private string DiskWarning()
         {
             if ((DateTime.UtcNow - _diskCheckedAt).TotalSeconds < 60)
@@ -3662,9 +3587,6 @@ namespace Playdeck
             return _diskWarning;
         }
 
-        // GPU use from the Windows GPU Engine counters, matched to
-        // the discrete card when there is one. Integrated only counts
-        // when the machine has nothing else.
         private string GpuUtilization()
         {
             try
@@ -3717,7 +3639,7 @@ namespace Playdeck
                     if (_gpuCounters.ContainsKey(name)) continue;
                     var counter = new PerformanceCounter(
                         "GPU Engine", "Utilization Percentage", name, true);
-                    counter.NextValue(); // first read primes it
+                    counter.NextValue();
                     _gpuCounters[name] = counter;
                 }
             }
@@ -3749,7 +3671,6 @@ namespace Playdeck
          InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         private interface IDxgiAdapter1
         {
-            // IUnknown is implicit. IDXGIObject, then IDXGIAdapter.
             void SetPrivateData(ref Guid name, uint size, IntPtr data);
             void SetPrivateDataInterface(ref Guid name, IntPtr unknown);
             void GetPrivateData(ref Guid name, ref uint size, IntPtr data);
@@ -3797,8 +3718,8 @@ namespace Playdeck
                     try
                     {
                         if (adapter.GetDesc1(out var desc) != 0) continue;
-                        if (desc.VendorId == 0x1414) continue; // basic render
-                        if ((desc.Flags & 2) != 0) continue; // software
+                        if (desc.VendorId == 0x1414) continue;
+                        if ((desc.Flags & 2) != 0) continue;
                         ulong vram = desc.DedicatedVideoMemory.ToUInt64();
                         if (vram >= 512UL * 1024 * 1024)
                         {
@@ -3941,9 +3862,6 @@ namespace Playdeck
             }
         }
 
-        // Keep the PC awake only while a download is actually
-        // moving. Checked once a minute, tray included, because
-        // downloads run in the background. Cheap file reads.
         [DllImport("kernel32.dll")]
         private static extern uint SetThreadExecutionState(uint flags);
 
@@ -3955,7 +3873,6 @@ namespace Playdeck
                     && Scanner.DownloadActive();
                 if (active && !_keepAwakeHeld)
                 {
-                    // ES_CONTINUOUS | ES_SYSTEM_REQUIRED
                     SetThreadExecutionState(0x80000000 | 0x00000001);
                     _keepAwakeHeld = true;
                 }
@@ -4013,7 +3930,6 @@ namespace Playdeck
                         bmp.EndInit();
                         bmp.Freeze();
                         MusicArtBrush.ImageSource = bmp;
-                        // Tiny copy stretched back up reads as blur.
                         var small = new TransformedBitmap(bmp,
                             new ScaleTransform(0.08, 0.08));
                         small.Freeze();
@@ -4210,7 +4126,6 @@ namespace Playdeck
         private async void MusicNext_Click(object sender, RoutedEventArgs e)
             => await _media.NextAsync();
 
-
         [StructLayout(LayoutKind.Sequential)]
         private struct XInputGamepad
         {
@@ -4252,9 +4167,6 @@ namespace Playdeck
             items[i].BringIntoView();
         }
 
-        // Full pad navigation. D-pad and left stick move, A confirms,
-        // B backs out, bumpers page the row, X search, Y friends,
-        // Start menu, Back settings.
         private void StartGamepadPolling()
         {
             _padTimer = new DispatcherTimer
@@ -4284,7 +4196,6 @@ namespace Playdeck
                     const ushort A = 0x1000, B = 0x2000;
                     const ushort X = 0x4000, Y = 0x8000;
 
-                    // Direction with hold-to-repeat.
                     string dir = "";
                     if ((buttons & Left) != 0 || state.Gamepad.ThumbLX < -16000)
                         dir = "left";

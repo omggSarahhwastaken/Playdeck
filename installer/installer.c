@@ -1,7 +1,3 @@
-/* Playdeck installer. The app files are zipped and appended to
-   this exe by build_installer.py:
-   [installer.exe][zip payload][u64 LE zip size]["PDCKINST"] */
-
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,9 +16,9 @@
 #define INSTALLER_SELF_NAME "PlaydeckSetup_x64.exe"
 #define UNINSTALL_KEY       "Playdeck"
 
-#define PAYLOAD_MAGIC       "PDCKINST"   /* exactly 8 bytes */
+#define PAYLOAD_MAGIC       "PDCKINST"
 #define PAYLOAD_MAGIC_LEN   8
-#define PAYLOAD_FOOTER_LEN  16          /* u64 LE size + magic */
+#define PAYLOAD_FOOTER_LEN  16
 
 static int g_noPause = 0;
 
@@ -38,8 +34,6 @@ static void Fail(const char *msg) {
     printf("\nERROR: %s\n", msg);
     PauseExit(1);
 }
-
-/* OS + elevation */
 
 typedef LONG (WINAPI *RtlGetVersionFn)(PRTL_OSVERSIONINFOW);
 
@@ -87,8 +81,6 @@ static void RelaunchElevated(const char *selfPath, const char *args) {
     ExitProcess(0);
 }
 
-/* Paths */
-
 static void GetTempDir(char *out, int outLen) {
     DWORD n = GetTempPathA(outLen, out);
     if (n == 0 || n >= (DWORD)outLen) {
@@ -125,7 +117,6 @@ static int RunHidden(const char *cmdline, DWORD timeoutMs, DWORD *exitCodeOut) {
     if (exitCodeOut) *exitCodeOut = code;
     return 1;
 }
-/* Embedded payload extraction */
 
 static int ExtractPayload(const char *selfPath, const char *destDir,
                           const char *zipOut) {
@@ -160,7 +151,7 @@ static int ExtractPayload(const char *selfPath, const char *destDir,
         CloseHandle(h);
         return 0;
     }
-    memcpy(&zsize, footer, 8);   /* little-endian */
+    memcpy(&zsize, footer, 8);
     if (zsize == 0 || zsize > (unsigned long long)(fsize.QuadPart)) {
         printf("  Installer payload size is invalid.\n");
         CloseHandle(h);
@@ -191,7 +182,6 @@ static int ExtractPayload(const char *selfPath, const char *destDir,
         return 0;
     }
 
-    /* Expand with PowerShell (built into Windows 10/11). */
     _snprintf(cmd, sizeof(cmd),
               "powershell -NoProfile -Command "
               "\"Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force\"",
@@ -204,8 +194,6 @@ static int ExtractPayload(const char *selfPath, const char *destDir,
     }
     return 1;
 }
-
-/* Shortcuts + Add/Remove Programs entry */
 
 static int CreateShortcut(const char *target, const char *workDir,
                           const char *linkPath, const char *desc) {
@@ -272,8 +260,6 @@ static void WriteUninstallKey(const char *installDir, const char *selfCopy) {
     RegCloseKey(hKey);
 }
 
-/* Uninstall */
-
 static void DirNameOf(const char *path, char *out, int outLen) {
     strncpy(out, path, outLen - 1);
     out[outLen - 1] = 0;
@@ -303,7 +289,6 @@ static void DoUninstallGo(const char *selfPath) {
 
     printf("Uninstalling %s...\n", APP_DISPLAY_NAME);
 
-    /* Shortcuts */
     if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, startMenu))) {
         _snprintf(link, sizeof(link), "%s\\%s.lnk", startMenu, APP_DISPLAY_NAME);
         link[sizeof(link) - 1] = 0;
@@ -315,14 +300,12 @@ static void DoUninstallGo(const char *selfPath) {
         DeleteFileA(link);
     }
 
-    /* Registry */
     _snprintf(sub, sizeof(sub),
               "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\%s",
               UNINSTALL_KEY);
     sub[sizeof(sub) - 1] = 0;
     RegDeleteKeyA(HKEY_LOCAL_MACHINE, sub);
 
-    /* Install directory (only if we are NOT running from inside it) */
     if (!StrCaseEq(selfDir, installDir)) {
         _snprintf(cmd, sizeof(cmd), "cmd.exe /c rmdir /s /q \"%s\"", installDir);
         cmd[sizeof(cmd) - 1] = 0;
@@ -333,8 +316,6 @@ static void DoUninstallGo(const char *selfPath) {
 
     printf("Done.\n");
 
-    /* This temp copy of the uninstaller cannot delete itself while
-       running, so ask Windows to remove it on the next restart. */
     MoveFileExA(selfPath, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
     ExitProcess(0);
 }
@@ -347,7 +328,7 @@ static void DoUninstall(const char *selfPath) {
     GetInstallDir(installDir, sizeof(installDir));
     DirNameOf(selfPath, selfDir, sizeof(selfDir));
     if (StrCaseEq(selfDir, installDir)) {
-        /* Running from the install dir: copy to temp and relaunch. */
+
         GetTempDir(tmp, sizeof(tmp));
         _snprintf(tmpCopy, sizeof(tmpCopy), "%sPlaydeckUninstall.exe", tmp);
         tmpCopy[sizeof(tmpCopy) - 1] = 0;
@@ -362,10 +343,6 @@ static void DoUninstall(const char *selfPath) {
     DoUninstallGo(selfPath);
 }
 
-/* Terminate any running copies of the app before the install-dir wipe, so a
- * stale process (e.g. one hidden in the tray) can never hold the install
- * folder locked or keep the single-instance mutex when the new copy
- * auto-launches. */
 static void KillRunningApp(void) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     PROCESSENTRY32 pe;
@@ -392,8 +369,6 @@ static void KillRunningApp(void) {
     CloseHandle(snap);
 }
 
-/* Install */
-
 static void DoInstall(const char *selfPath) {
     char tmp[MAX_PATH];
     char appDir[MAX_PATH], zipPath[MAX_PATH];
@@ -418,7 +393,6 @@ static void DoInstall(const char *selfPath) {
     GetTempDir(tmp, sizeof(tmp));
     GetInstallDir(installDir, sizeof(installDir));
 
-    /* Step 1: extract */
     printf("[1/2] Extracting application files...\n");
     _snprintf(appDir, sizeof(appDir), "%spdapp", tmp);
     appDir[sizeof(appDir) - 1] = 0;
@@ -432,12 +406,9 @@ static void DoInstall(const char *selfPath) {
         Fail("Setup files are incomplete (application not found).");
     printf("  Done.\n\n");
 
-    /* Step 2: install */
     printf("[2/2] Installing to %s...\n", installDir);
     KillRunningApp();
-    /* Clean-install semantics: remove the old install dir first so an
-     * update can never leave stale files behind. Never wipe the folder
-     * we are currently running from. */
+
     {
         char selfDir[MAX_PATH];
         DirNameOf(selfPath, selfDir, sizeof(selfDir));
@@ -458,12 +429,6 @@ static void DoInstall(const char *selfPath) {
         Fail("Could not copy the application files.");
     }
 
-    /* Sibling runtime files: when this installer ships in a folder with
-     * the native WPF DLLs beside it (the DLL-folder distribution), copy
-     * each one into the install dir too. The app only launches when these
-     * sit beside its exe, so a sibling copy guarantees they land there
-     * even if the embedded payload is ever trimmed. Skipped when running
-     * from inside the install dir itself (files already there). */
     {
         static const char *siblings[] = {
             "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll",
@@ -488,12 +453,10 @@ static void DoInstall(const char *selfPath) {
         }
     }
 
-    /* Keep a copy of the installer for Add/Remove Programs. */
     _snprintf(selfCopy, sizeof(selfCopy), "%s\\%s", installDir, INSTALLER_SELF_NAME);
     selfCopy[sizeof(selfCopy) - 1] = 0;
     CopyFileA(selfPath, selfCopy, FALSE);
 
-    /* Shortcuts */
     _snprintf(target, sizeof(target), "%s\\%s", installDir, APP_EXE_NAME);
     target[sizeof(target) - 1] = 0;
     if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, startMenu))) {
@@ -512,7 +475,6 @@ static void DoInstall(const char *selfPath) {
     WriteUninstallKey(installDir, selfCopy);
     printf("  Registered in Add/Remove Programs.\n\n");
 
-    /* ---- Cleanup -------------------------------------------------- */
     DeleteFileA(zipPath);
     _snprintf(cmd, sizeof(cmd), "cmd.exe /c rmdir /s /q \"%s\"", appDir);
     cmd[sizeof(cmd) - 1] = 0;
@@ -522,20 +484,16 @@ static void DoInstall(const char *selfPath) {
     printf("  %s installed successfully!\n", APP_DISPLAY_NAME);
     printf("  Installed to: %s\n", installDir);
     printf("==============================================================\n");
-    /* Auto-launch the app so an update flows straight back into it. */
+
     printf("  Launching %s...\n", APP_DISPLAY_NAME);
     ShellExecuteA(NULL, "open", target, NULL, installDir, SW_SHOWNORMAL);
     PauseExit(0);
 }
 
-/* ------------------------------------------------------------------ */
-
 int main(int argc, char **argv) {
     char selfPath[MAX_PATH];
     GetModuleFileNameA(NULL, selfPath, sizeof(selfPath));
-    /* Update mode: the app's updater saves the installer as
-     * PlaydeckSetup_update.exe. In that case, launch the app when
-     * done and close this window automatically (no "press any key"). */
+
     {
         char lower[MAX_PATH];
         strncpy(lower, selfPath, sizeof(lower) - 1);

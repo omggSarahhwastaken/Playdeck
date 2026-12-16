@@ -25,12 +25,6 @@ namespace Playdeck.Services
         public double Ping = -1;
     }
 
-    // Short description and live player info for the selected game.
-    // Descriptions are cached on disk for a week. Player counts and
-    // server ping are fetched fresh and never cached. Roblox does
-    // not publish server regions through its public API, so we show
-    // the real playing count and best public server ping instead of
-    // guessing a location.
     public static class GameInfo
     {
         private static readonly HttpClient Http = MakeClient();
@@ -145,8 +139,6 @@ namespace Playdeck.Services
             return desc;
         }
 
-        // Public servers for a place, fetched fresh on open.
-        // sortOrder: 1 emptiest first, 2 fullest first.
         public static async Task<System.Collections.Generic.List<RobloxServer>>
             ServersAsync(long placeId, int sortOrder, CancellationToken cancel)
         {

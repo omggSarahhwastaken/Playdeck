@@ -10,9 +10,6 @@ namespace Playdeck
         private Mutex _mutex;
         private EventWaitHandle _showEvent;
 
-        // One Playdeck at a time. Launching it again while it sits
-        // in the tray brings the existing window back instead of
-        // opening a second copy.
         protected override void OnStartup(StartupEventArgs e)
         {
             _mutex = new Mutex(true, "PlaydeckSingleInstance", out bool first);
