@@ -13,6 +13,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using System.Windows.Interop;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
@@ -76,6 +77,9 @@ namespace Playdeck
         private DateTime _musicPositionAt = DateTime.UtcNow;
         private bool _musicPlaying;
         private DispatcherTimer _lyricsTimer;
+        private readonly DispatcherTimer _screenTimer = new DispatcherTimer();
+        private bool _wasOnScreen = true;
+        private bool _eqOn;
         private double _musicDuration;
         private bool _musicCanSeek;
         private readonly AudioEq _eq = new AudioEq();
@@ -194,6 +198,9 @@ namespace Playdeck
                 { Interval = TimeSpan.FromMilliseconds(250) };
             _lyricsTimer.Tick += (s3, e3) => UpdateLyrics();
             _lyricsTimer.Start();
+            _screenTimer.Interval = TimeSpan.FromSeconds(1);
+            _screenTimer.Tick += (s4, e4) => CheckScreen();
+            _screenTimer.Start();
             StartGamepadPolling();
 
             _tracker = new PlaytimeTracker(() => _data.Games, () =>
@@ -702,22 +709,93 @@ namespace Playdeck
         {
             _heroTimer.Stop();
             _settleTimer.Stop();
-            _eq.Stop();
             _panTimer.Stop();
-            _clockTimer?.Stop();
-            _mediaTimer?.Stop();
-            _lyricsTimer?.Stop();
             _padTimer?.Stop();
             _vitalsTimer.Stop();
             _friendsTimer.Stop();
-            StopEq();
             _bgZoom.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             _bgZoom.BeginAnimation(ScaleTransform.ScaleYProperty, null);
-            TrimWorkingSet();
+            CheckScreen();
+            if (!_wasOnScreen) TrimWorkingSet();
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativeRect
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr window);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr window);
+
+        private bool WindowOnScreen()
+        {
+            try
+            {
+                if (!IsVisible || WindowState == WindowState.Minimized)
+                    return false;
+                if (IsActive) return true;
+                IntPtr own = new WindowInteropHelper(this).Handle;
+                IntPtr front = GetForegroundWindow();
+                if (front == IntPtr.Zero || front == own) return true;
+                if (!IsWindowVisible(front) || IsIconic(front)) return true;
+                if (!GetWindowRect(own, out NativeRect mine)) return true;
+                if (!GetWindowRect(front, out NativeRect other)) return true;
+                long mineArea = (long)Math.Max(0, mine.Right - mine.Left)
+                    * Math.Max(0, mine.Bottom - mine.Top);
+                if (mineArea <= 0) return false;
+                long overlapW = Math.Max(0,
+                    Math.Min(mine.Right, other.Right)
+                    - Math.Max(mine.Left, other.Left));
+                long overlapH = Math.Max(0,
+                    Math.Min(mine.Bottom, other.Bottom)
+                    - Math.Max(mine.Top, other.Top));
+                return overlapW * overlapH < mineArea * 9 / 10;
+            }
+            catch { return IsActive; }
+        }
+
+        private void CheckScreen()
+        {
+            bool on = WindowOnScreen();
+            if (on)
+            {
+                _clockTimer?.Start();
+                _mediaTimer?.Start();
+                _lyricsTimer?.Start();
+                if (!_wasOnScreen)
+                {
+                    UpdateClock();
+                    if (MusicPanel.Visibility == Visibility.Visible)
+                        _ = _media.RefreshAsync();
+                    UpdateLyrics();
+                }
+            }
+            else
+            {
+                _clockTimer?.Stop();
+                _mediaTimer?.Stop();
+                _lyricsTimer?.Stop();
+                if (_eqOn) StopEq();
+            }
+            _wasOnScreen = on;
         }
 
         private void ReleaseArt()
         {
+            _screenTimer.Stop();
             GoIdle();
             if (_artReleased) return;
             _artReleased = true;
@@ -740,9 +818,11 @@ namespace Playdeck
         private void WakeUp()
         {
             if (WindowState == WindowState.Minimized) return;
+            _screenTimer.Start();
             _clockTimer?.Start();
             _mediaTimer?.Start();
             _lyricsTimer?.Start();
+            _wasOnScreen = true;
             _padTimer?.Start();
             if (_data.Settings.ShowVitals) _vitalsTimer.Start();
             if (_roblox.IsLoggedIn) _friendsTimer.Start();
@@ -1372,6 +1452,13 @@ namespace Playdeck
         private static readonly Dictionary<string, string[]> WhatsNewNotes =
             new Dictionary<string, string[]>
         {
+            ["0.3.4"] = new[]
+            {
+                "Music player, equalizer and lyrics keep going while Playdeck is on another monitor",
+                "They still stop when Playdeck is covered, minimized or in the tray",
+                "Launching a game no longer hides Playdeck when it is on your second monitor",
+                "Less background work while music plays",
+            },
             ["0.3.3"] = new[]
             {
                 "Installer fixes so Windows is less likely to flag it",
@@ -3467,9 +3554,20 @@ namespace Playdeck
             catch { }
         }
 
+        private bool OnPrimaryMonitor()
+        {
+            try
+            {
+                IntPtr own = new WindowInteropHelper(this).Handle;
+                return System.Windows.Forms.Screen.FromHandle(own).Primary;
+            }
+            catch { return true; }
+        }
+
         private void AfterLaunch()
         {
-            if (_data.Settings.OnGameLaunch == "Minimize")
+            if (_data.Settings.OnGameLaunch == "Minimize"
+                && OnPrimaryMonitor())
                 WindowState = WindowState.Minimized;
             else if (_data.Settings.OnGameLaunch == "Close Playdeck")
                 Close();
@@ -3954,9 +4052,12 @@ namespace Playdeck
             MusicElapsed.Text = FormatTime(info.PositionSeconds);
             MusicTotal.Text = info.DurationSeconds > 0
                 ? FormatTime(info.DurationSeconds) : "";
-            if (info.IsPlaying && IsActive
+            if (info.IsPlaying && WindowOnScreen()
                 && MusicPanel.Visibility == Visibility.Visible)
+            {
+                _eqOn = true;
                 _eq.Ensure(info.SourceAppId);
+            }
             else StopEq();
         }
 
@@ -3981,7 +4082,7 @@ namespace Playdeck
             bool expanded = ExpandedPanel.Visibility == Visibility.Visible;
             if (!_data.Settings.ShowLyrics || _lyrics.Count == 0
                 || MusicPanel.Visibility != Visibility.Visible || expanded
-                || !IsActive)
+                || !WindowOnScreen())
             {
                 if (expanded || _lyrics.Count == 0
                     || !_data.Settings.ShowLyrics)
@@ -4050,6 +4151,7 @@ namespace Playdeck
 
         private void StopEq()
         {
+            _eqOn = false;
             _eq.Stop();
             SetEqLevels(new float[6]);
         }

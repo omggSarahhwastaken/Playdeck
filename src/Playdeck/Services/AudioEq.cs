@@ -16,12 +16,17 @@ namespace Playdeck.Services
         private int _pid;
         private string _source = "";
         private DateTime _retryAt = DateTime.MinValue;
+        private DateTime _pidCheckedAt = DateTime.MinValue;
         private readonly float[] _smoothed = new float[6];
 
         public void Ensure(string sourceAppId)
         {
             bool spotify = (sourceAppId ?? "").IndexOf(
                 "spotify", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (_running && sourceAppId == _source
+                && DateTime.UtcNow - _pidCheckedAt < TimeSpan.FromSeconds(30))
+                return;
+            _pidCheckedAt = DateTime.UtcNow;
             int pid = spotify ? FindSpotifyPid() : 0;
             if (_running && pid == _pid && sourceAppId == _source) return;
             if (_running) Stop();

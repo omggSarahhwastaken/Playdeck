@@ -22,6 +22,8 @@ namespace Playdeck.Services
     {
         private GlobalSystemMediaTransportControlsSessionManager _manager;
         private GlobalSystemMediaTransportControlsSession _session;
+        private string _thumbKey = "";
+        private byte[] _thumbBytes;
 
         public event Action<NowPlaying> Changed;
 
@@ -100,19 +102,27 @@ namespace Playdeck.Services
                     info.PositionSeconds = timeline.Position.TotalSeconds;
                     info.DurationSeconds = timeline.EndTime.TotalSeconds;
                 }
-                if (props.Thumbnail != null)
+                string thumbKey = info.SourceAppId + "|" + info.Title
+                    + "|" + info.Artist + "|" + info.Album;
+                if (thumbKey != _thumbKey)
                 {
-                    using (var stream = await props.Thumbnail.OpenReadAsync())
+                    _thumbKey = thumbKey;
+                    _thumbBytes = null;
+                    if (props.Thumbnail != null)
                     {
-                        if (stream != null && stream.Size > 0 && stream.Size < 4000000)
+                        using (var stream = await props.Thumbnail.OpenReadAsync())
                         {
-                            var reader = new DataReader(stream.GetInputStreamAt(0));
-                            await reader.LoadAsync((uint)stream.Size);
-                            info.Thumbnail = new byte[stream.Size];
-                            reader.ReadBytes(info.Thumbnail);
+                            if (stream != null && stream.Size > 0 && stream.Size < 4000000)
+                            {
+                                var reader = new DataReader(stream.GetInputStreamAt(0));
+                                await reader.LoadAsync((uint)stream.Size);
+                                _thumbBytes = new byte[stream.Size];
+                                reader.ReadBytes(_thumbBytes);
+                            }
                         }
                     }
                 }
+                info.Thumbnail = _thumbBytes;
                 Changed?.Invoke(info);
             }
             catch
