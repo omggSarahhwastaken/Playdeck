@@ -4,6 +4,10 @@ A fullscreen game launcher for Windows. Big Picture style, no title bar.
 
 Download: https://github.com/omggSarahhwastaken/Playdeck/releases
 
+Website: https://omggsarahhwastaken.github.io/
+
+Discord: https://discord.gg/BQHNEKB9Q8
+
 It finds games you already have installed. It knows a list of games by their exe names and checks the usual places: Steam, Epic, XboxGames, Program Files, Roblox. There is a full drive scan too if a game is buried somewhere. You can also add any app yourself, pick the exe and name it.
 
 Roblox games can be added by link or by searching the name. If you log in with Roblox it pulls your favorites and recently played games, and shows your friends. If Watchblox is installed it can use that login instead of asking again.
