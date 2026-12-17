@@ -14,6 +14,8 @@ Roblox games can be added by link or by searching the name. If you log in with R
 
 Hovering a game makes it the big preview and the background changes to that game's art. Rows on the left open along the bottom. Music controls bottom left, works with Spotify. Playtime tracking, including last two weeks. It updates itself, checks on launch and asks before installing.
 
+On an XInput controller, use the D-pad or left stick to move left or right through your games. LB and RB skip a page at a time. Press A to launch the selected game, X to open search or B to close it.
+
 Your library and settings live in `%LOCALAPPDATA%\Playdeck`.
 
 Building it needs the .NET 8 SDK and zig for the installer.
