@@ -21,6 +21,7 @@
 #define PAYLOAD_FOOTER_LEN  16
 
 static int g_noPause = 0;
+static int g_silent = 0;
 
 static void PauseExit(int code) {
     if (!g_noPause) {
@@ -387,7 +388,7 @@ static void DoInstall(const char *selfPath) {
 
     if (!IsElevated()) {
         printf("Requesting administrator privileges...\n\n");
-        RelaunchElevated(selfPath, NULL);
+        RelaunchElevated(selfPath, g_silent ? "/silent" : NULL);
     }
 
     GetTempDir(tmp, sizeof(tmp));
@@ -485,8 +486,10 @@ static void DoInstall(const char *selfPath) {
     printf("  Installed to: %s\n", installDir);
     printf("==============================================================\n");
 
-    printf("  Launching %s...\n", APP_DISPLAY_NAME);
-    ShellExecuteA(NULL, "open", target, NULL, installDir, SW_SHOWNORMAL);
+    if (!g_silent) {
+        printf("  Launching %s...\n", APP_DISPLAY_NAME);
+        ShellExecuteA(NULL, "open", target, NULL, installDir, SW_SHOWNORMAL);
+    }
     PauseExit(0);
 }
 
@@ -502,6 +505,15 @@ int main(int argc, char **argv) {
             if (*p >= 'A' && *p <= 'Z') *p += 32;
         if (strstr(lower, "_update") != NULL)
             g_noPause = 1;
+    }
+    for (int i = 1; i < argc; i++) {
+        if (_stricmp(argv[i], "/silent") == 0 ||
+            _stricmp(argv[i], "-silent") == 0 ||
+            _stricmp(argv[i], "/quiet") == 0 ||
+            _stricmp(argv[i], "-quiet") == 0) {
+            g_silent = 1;
+            g_noPause = 1;
+        }
     }
     if (argc > 1 && (strcmp(argv[1], "/uninstall") == 0 ||
                      strcmp(argv[1], "-uninstall") == 0)) {

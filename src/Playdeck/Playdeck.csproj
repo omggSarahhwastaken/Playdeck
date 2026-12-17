@@ -9,7 +9,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>Playdeck</AssemblyName>
     <RootNamespace>Playdeck</RootNamespace>
-    <Version>0.3.4</Version>
+    <Version>0.3.5</Version>
     <Product>Playdeck</Product>
     <Company>omggSarahhwastaken</Company>
     <Copyright>Copyright (c) 2026 omggSarahhwastaken</Copyright>
