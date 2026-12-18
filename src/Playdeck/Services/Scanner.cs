@@ -90,6 +90,43 @@ namespace Playdeck.Services
             return "";
         }
 
+        private static bool IsUnder(string baseDir, string candidate)
+        {
+            try
+            {
+                string baseFull = Path.GetFullPath(baseDir)
+                    .TrimEnd(Path.DirectorySeparatorChar,
+                        Path.AltDirectorySeparatorChar);
+                string candFull = Path.GetFullPath(candidate);
+                return candFull.Equals(baseFull, StringComparison.OrdinalIgnoreCase)
+                    || candFull.StartsWith(baseFull + Path.DirectorySeparatorChar,
+                        StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        private static bool PlausibleInstallRoot(string location)
+        {
+            try
+            {
+                if (!Path.IsPathRooted(location)) return false;
+                string full = Path.GetFullPath(location)
+                    .TrimEnd(Path.DirectorySeparatorChar,
+                        Path.AltDirectorySeparatorChar);
+                string root = Path.GetPathRoot(full)
+                    .TrimEnd(Path.DirectorySeparatorChar,
+                        Path.AltDirectorySeparatorChar);
+                if (full.Equals(root, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                string windows = Environment.GetFolderPath(
+                    Environment.SpecialFolder.Windows);
+                if (!string.IsNullOrEmpty(windows) && IsUnder(windows, full))
+                    return false;
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static List<FoundGame> ScanSteam()
         {
             var found = new List<FoundGame>();
@@ -112,9 +149,13 @@ namespace Playdeck.Services
                         if (appId == 228980 || appId == 1070560 || appId == 1391110
                             || appId == 1628350 || appId == 2180100 || appId == 1493710)
                             continue;
-                        string dir = Path.Combine(steamapps, "common", installDir);
+                        string common = Path.Combine(steamapps, "common");
+                        string dir = Path.Combine(common, installDir);
                         var entry = Catalog.BySteamAppId(appId);
-                        string exe = entry != null ? FindExeIn(dir, entry.ExeNames, 3) : "";
+                        string exe = entry != null
+                            && !string.IsNullOrEmpty(installDir)
+                            && IsUnder(common, dir)
+                            ? FindExeIn(dir, entry.ExeNames, 3) : "";
                         found.Add(new FoundGame
                         {
                             Catalog = entry,
@@ -225,7 +266,9 @@ namespace Playdeck.Services
                         long appId = ParseLong(text, "appid");
                         string installDir = ParseString(text, "installdir");
                         if (appId <= 0 || string.IsNullOrEmpty(installDir)) continue;
-                        string dir = Path.Combine(steamapps, "common", installDir);
+                        string common = Path.Combine(steamapps, "common");
+                        string dir = Path.Combine(common, installDir);
+                        if (!IsUnder(common, dir)) continue;
                         if (!Directory.Exists(dir)) continue;
                         installs[appId] = new SteamInstall
                         {
@@ -260,14 +303,20 @@ namespace Playdeck.Services
                             && v.ValueKind == JsonValueKind.String
                             ? v.GetString() ?? "" : "";
                     string location = Text("InstallLocation");
-                    if (string.IsNullOrEmpty(location)) continue;
+                    if (string.IsNullOrEmpty(location)
+                        || !PlausibleInstallRoot(location)) continue;
                     string launch = Text("LaunchExecutable");
+                    string launchExe = "";
+                    if (!string.IsNullOrEmpty(launch))
+                    {
+                        string combined = Path.Combine(location, launch);
+                        if (IsUnder(location, combined)) launchExe = combined;
+                    }
                     installs.Add(new EpicInstall
                     {
                         Name = Text("DisplayName"),
                         InstallLocation = location,
-                        LaunchExe = string.IsNullOrEmpty(launch) ? ""
-                            : Path.Combine(location, launch),
+                        LaunchExe = launchExe,
                     });
                 }
                 catch { }

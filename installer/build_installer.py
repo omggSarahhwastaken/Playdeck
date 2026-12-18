@@ -26,9 +26,9 @@ def native_dll_files(dll_dir):
 def make_payload(repo_root, skip_files=(), extra=()):
     names = []
     for dirpath, dirnames, filenames in os.walk(repo_root):
-        dirnames[:] = [d for d in dirnames if d not in (".git", "bin", "obj")]
+        dirnames[:] = [d for d in dirnames if d not in (".git", "bin", "obj", "runtimes")]
         for fn in filenames:
-            if fn in skip_files or fn.endswith(".pdb"):
+            if fn in skip_files or fn.endswith(".pdb") or fn.endswith(".xml"):
                 continue
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, repo_root)
@@ -201,7 +201,7 @@ def main(argv):
     cmd = [zig, "cc", "-target", "x86_64-windows-gnu", "-O2",
            f'-DAPP_VERSION="{version}"',
            src_c, res_obj, "-o", exe_tmp,
-           "-lole32", "-lshell32", "-luuid"]
+           "-lole32", "-lshell32", "-luuid", "-ladvapi32"]
     print("compiling:", " ".join(cmd))
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:

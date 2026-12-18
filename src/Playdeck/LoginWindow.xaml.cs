@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -27,8 +26,8 @@ namespace Playdeck
         {
             try
             {
-                string userData = Path.Combine(Store.DataDir, "WebView2");
-                var env = await CoreWebView2Environment.CreateAsync(null, userData);
+                await Store.ClearWebViewProfileIfMarkedAsync();
+                var env = await CoreWebView2Environment.CreateAsync(null, Store.WebViewDir);
                 await Browser.EnsureCoreWebView2Async(env);
             }
             catch (Exception ex)
@@ -43,15 +42,22 @@ namespace Playdeck
 
             Browser.CoreWebView2.NavigationStarting += (s, e) =>
             {
-                string host = new Uri(e.Uri).Host;
+                if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var uri))
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                string host = uri.Host;
                 if (!host.Equals("roblox.com", StringComparison.OrdinalIgnoreCase)
                     && !host.EndsWith(".roblox.com", StringComparison.OrdinalIgnoreCase))
                 {
                     e.Cancel = true;
+                    if (!uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+                        return;
                     try
                     {
                         System.Diagnostics.Process.Start(
-                            new System.Diagnostics.ProcessStartInfo(e.Uri) { UseShellExecute = true });
+                            new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
                     }
                     catch { }
                 }

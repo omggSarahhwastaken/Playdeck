@@ -4,6 +4,7 @@
 #include <string.h>
 #include <conio.h>
 #include <shlobj.h>
+#include <sddl.h>
 #include <tlhelp32.h>
 
 #define APP_DISPLAY_NAME    "Playdeck"
@@ -63,10 +64,12 @@ static int IsElevated(void) {
     return elevated ? 1 : 0;
 }
 
-static void RelaunchElevated(const char *selfPath, const char *args) {
+static int RelaunchElevatedWait(const char *selfPath, const char *args) {
     SHELLEXECUTEINFOA sei;
+    DWORD code = 1;
     memset(&sei, 0, sizeof(sei));
     sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
     sei.lpVerb = "runas";
     sei.lpFile = selfPath;
     sei.lpParameters = args;
@@ -77,9 +80,22 @@ static void RelaunchElevated(const char *selfPath, const char *args) {
             printf("Administrator privileges are required. Setup cancelled.\n");
         else
             printf("Could not elevate (error %lu).\n", (unsigned long)err);
-        PauseExit(1);
+        return -1;
     }
-    ExitProcess(0);
+    if (sei.hProcess) {
+        WaitForSingleObject(sei.hProcess, INFINITE);
+        if (!GetExitCodeProcess(sei.hProcess, &code))
+            code = 1;
+        CloseHandle(sei.hProcess);
+    }
+    return (int)code;
+}
+
+static void RelaunchElevated(const char *selfPath, const char *args) {
+    int code = RelaunchElevatedWait(selfPath, args);
+    if (code < 0)
+        PauseExit(1);
+    ExitProcess((UINT)code);
 }
 
 static void GetTempDir(char *out, int outLen) {
@@ -94,6 +110,13 @@ static void GetInstallDir(char *out, int outLen) {
     char pf[MAX_PATH] = "C:\\Program Files";
     SHGetFolderPathA(NULL, CSIDL_PROGRAM_FILES, NULL, 0, pf);
     _snprintf(out, outLen, "%s\\%s", pf, APP_DIR_NAME);
+    out[outLen - 1] = 0;
+}
+
+static void SysPath(char *out, int outLen, const char *rel) {
+    char sys[MAX_PATH] = "C:\\Windows\\System32";
+    GetSystemDirectoryA(sys, sizeof(sys));
+    _snprintf(out, outLen, "%s\\%s", sys, rel);
     out[outLen - 1] = 0;
 }
 
@@ -119,6 +142,41 @@ static int RunHidden(const char *cmdline, DWORD timeoutMs, DWORD *exitCodeOut) {
     return 1;
 }
 
+static int MakeAdminTempDir(char *out, int outLen) {
+    char tmp[MAX_PATH];
+    GUID guid;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    SECURITY_ATTRIBUTES sa;
+    int ok = 0;
+    GetTempDir(tmp, sizeof(tmp));
+    if (FAILED(CoCreateGuid(&guid)))
+        return 0;
+    _snprintf(out, outLen,
+              "%spdsetup-%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+              tmp, (unsigned long)guid.Data1, guid.Data2, guid.Data3,
+              guid.Data4[0], guid.Data4[1], guid.Data4[2], guid.Data4[3],
+              guid.Data4[4], guid.Data4[5], guid.Data4[6], guid.Data4[7]);
+    out[outLen - 1] = 0;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorA(
+            "D:P(A;;FA;;;BA)(A;;FA;;;SY)", SDDL_REVISION_1, &sd, NULL))
+        return 0;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    ok = CreateDirectoryA(out, &sa) ? 1 : 0;
+    LocalFree(sd);
+    return ok;
+}
+
+static void RemoveTree(const char *path) {
+    char cmd[2048], cmdExe[MAX_PATH];
+    SysPath(cmdExe, sizeof(cmdExe), "cmd.exe");
+    _snprintf(cmd, sizeof(cmd), "\"%s\" /c rmdir /s /q \"%s\"", cmdExe, path);
+    cmd[sizeof(cmd) - 1] = 0;
+    RunHidden(cmd, 60000, NULL);
+}
+
 static int ExtractPayload(const char *selfPath, const char *destDir,
                           const char *zipOut) {
     HANDLE h, out;
@@ -127,7 +185,7 @@ static int ExtractPayload(const char *selfPath, const char *destDir,
     unsigned long long zsize = 0, left;
     DWORD rd = 0;
     char buf[65536];
-    char cmd[2048];
+    char cmd[2048], psExe[MAX_PATH];
     int ok = 1;
     DWORD rc;
 
@@ -183,10 +241,11 @@ static int ExtractPayload(const char *selfPath, const char *destDir,
         return 0;
     }
 
+    SysPath(psExe, sizeof(psExe), "WindowsPowerShell\\v1.0\\powershell.exe");
     _snprintf(cmd, sizeof(cmd),
-              "powershell -NoProfile -Command "
+              "\"%s\" -NoProfile -NonInteractive -Command "
               "\"Expand-Archive -LiteralPath '%s' -DestinationPath '%s' -Force\"",
-              zipOut, destDir);
+              psExe, zipOut, destDir);
     cmd[sizeof(cmd) - 1] = 0;
     rc = 0;
     if (!RunHidden(cmd, 120000, &rc) || rc != 0) {
@@ -194,6 +253,58 @@ static int ExtractPayload(const char *selfPath, const char *destDir,
         return 0;
     }
     return 1;
+}
+
+static int StrCaseEq(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+static int VerifyExtracted(const char *dir) {
+    static const char *allowed[] = {
+        APP_EXE_NAME, "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll",
+        "PresentationNative_cor3.dll", "vcruntime140_cor3.dll",
+        "wpfgfx_cor3.dll", "app.ico", "WebView2Loader.dll",
+    };
+    char pattern[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE find;
+    int seenExe = 0;
+    _snprintf(pattern, sizeof(pattern), "%s\\*", dir);
+    pattern[sizeof(pattern) - 1] = 0;
+    find = FindFirstFileA(pattern, &fd);
+    if (find == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        int i, known = 0;
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+            continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            FindClose(find);
+            printf("  Unexpected folder in setup files: %s\n", fd.cFileName);
+            return 0;
+        }
+        for (i = 0; i < (int)(sizeof(allowed) / sizeof(allowed[0])); i++) {
+            if (StrCaseEq(fd.cFileName, allowed[i])) {
+                known = 1;
+                if (i == 0) seenExe = 1;
+                break;
+            }
+        }
+        if (!known) {
+            FindClose(find);
+            printf("  Unexpected file in setup files: %s\n", fd.cFileName);
+            return 0;
+        }
+    } while (FindNextFileA(find, &fd));
+    FindClose(find);
+    return seenExe;
 }
 
 static int CreateShortcut(const char *target, const char *workDir,
@@ -252,6 +363,11 @@ static void WriteUninstallKey(const char *installDir, const char *selfCopy) {
                    (const BYTE *)installDir, (DWORD)strlen(installDir) + 1);
     RegSetValueExA(hKey, "UninstallString", 0, REG_SZ,
                    (const BYTE *)uninstallStr, (DWORD)strlen(uninstallStr) + 1);
+    _snprintf(uninstallStr, sizeof(uninstallStr),
+              "\"%s\" /uninstall /silent", selfCopy);
+    uninstallStr[sizeof(uninstallStr) - 1] = 0;
+    RegSetValueExA(hKey, "QuietUninstallString", 0, REG_SZ,
+                   (const BYTE *)uninstallStr, (DWORD)strlen(uninstallStr) + 1);
     RegSetValueExA(hKey, "DisplayIcon", 0, REG_SZ,
                    (const BYTE *)iconPath, (DWORD)strlen(iconPath) + 1);
     RegSetValueExA(hKey, "NoModify", 0, REG_DWORD,
@@ -270,25 +386,71 @@ static void DirNameOf(const char *path, char *out, int outLen) {
     }
 }
 
-static int StrCaseEq(const char *a, const char *b) {
-    while (*a && *b) {
-        char ca = *a, cb = *b;
-        if (ca >= 'A' && ca <= 'Z') ca += 32;
-        if (cb >= 'A' && cb <= 'Z') cb += 32;
-        if (ca != cb) return 0;
-        a++; b++;
+static void KillRunningApp(void) {
+    char installDir[MAX_PATH], expected[MAX_PATH];
+    HANDLE snap;
+    PROCESSENTRY32 pe;
+    DWORD selfPid;
+    GetInstallDir(installDir, sizeof(installDir));
+    _snprintf(expected, sizeof(expected), "%s\\%s", installDir, APP_EXE_NAME);
+    expected[sizeof(expected) - 1] = 0;
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return;
+    pe.dwSize = sizeof(pe);
+    selfPid = GetCurrentProcessId();
+    if (Process32First(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID != selfPid && StrCaseEq(pe.szExeFile, APP_EXE_NAME)) {
+                HANDLE h = OpenProcess(
+                    PROCESS_TERMINATE | SYNCHRONIZE |
+                        PROCESS_QUERY_LIMITED_INFORMATION,
+                    FALSE, pe.th32ProcessID);
+                if (h) {
+                    char imagePath[MAX_PATH];
+                    DWORD imageLen = sizeof(imagePath);
+                    if (QueryFullProcessImageNameA(h, 0, imagePath, &imageLen) &&
+                        StrCaseEq(imagePath, expected)) {
+                        TerminateProcess(h, 1);
+                        WaitForSingleObject(h, 5000);
+                        printf("  Closed a running copy of %s (pid %lu).\n",
+                               APP_EXE_NAME, (unsigned long)pe.th32ProcessID);
+                    }
+                    CloseHandle(h);
+                }
+            }
+        } while (Process32Next(snap, &pe));
     }
-    return *a == *b;
+    CloseHandle(snap);
+}
+
+static void RemoveUserData(void) {
+    HKEY hKey;
+    char localAppData[MAX_PATH], dataDir[MAX_PATH];
+    if (RegOpenKeyExA(HKEY_CURRENT_USER,
+                      "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      0, KEY_SET_VALUE, &hKey) == ERROR_SUCCESS) {
+        RegDeleteValueA(hKey, APP_DISPLAY_NAME);
+        RegCloseKey(hKey);
+    }
+    if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_LOCAL_APPDATA, NULL, 0,
+                                   localAppData))) {
+        _snprintf(dataDir, sizeof(dataDir), "%s\\%s", localAppData, APP_DIR_NAME);
+        dataDir[sizeof(dataDir) - 1] = 0;
+        if (GetFileAttributesA(dataDir) != INVALID_FILE_ATTRIBUTES)
+            RemoveTree(dataDir);
+    }
 }
 
 static void DoUninstallGo(const char *selfPath) {
     char installDir[MAX_PATH], selfDir[MAX_PATH];
     char startMenu[MAX_PATH], desktop[MAX_PATH], link[MAX_PATH];
-    char sub[256], cmd[2048];
+    char sub[256];
     GetInstallDir(installDir, sizeof(installDir));
     DirNameOf(selfPath, selfDir, sizeof(selfDir));
 
     printf("Uninstalling %s...\n", APP_DISPLAY_NAME);
+    KillRunningApp();
 
     if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, startMenu))) {
         _snprintf(link, sizeof(link), "%s\\%s.lnk", startMenu, APP_DISPLAY_NAME);
@@ -308,13 +470,12 @@ static void DoUninstallGo(const char *selfPath) {
     RegDeleteKeyA(HKEY_LOCAL_MACHINE, sub);
 
     if (!StrCaseEq(selfDir, installDir)) {
-        _snprintf(cmd, sizeof(cmd), "cmd.exe /c rmdir /s /q \"%s\"", installDir);
-        cmd[sizeof(cmd) - 1] = 0;
-        RunHidden(cmd, 60000, NULL);
+        RemoveTree(installDir);
     } else {
         printf("  (running from the install folder; files left in place)\n");
     }
 
+    RemoveUserData();
     printf("Done.\n");
 
     MoveFileExA(selfPath, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
@@ -323,58 +484,82 @@ static void DoUninstallGo(const char *selfPath) {
 
 static void DoUninstall(const char *selfPath) {
     char installDir[MAX_PATH], selfDir[MAX_PATH];
-    char tmp[MAX_PATH], tmpCopy[MAX_PATH], cmd[2048];
-    if (!IsElevated())
-        RelaunchElevated(selfPath, "/uninstall");
+    char stageDir[MAX_PATH], tmpCopy[MAX_PATH], cmd[2048];
+    DWORD rc = 1;
+    if (!IsElevated()) {
+        int code = RelaunchElevatedWait(selfPath, "/uninstall");
+        if (code < 0)
+            PauseExit(1);
+        if (code == 0)
+            RemoveUserData();
+        ExitProcess((UINT)code);
+    }
     GetInstallDir(installDir, sizeof(installDir));
     DirNameOf(selfPath, selfDir, sizeof(selfDir));
     if (StrCaseEq(selfDir, installDir)) {
-
-        GetTempDir(tmp, sizeof(tmp));
-        _snprintf(tmpCopy, sizeof(tmpCopy), "%sPlaydeckUninstall.exe", tmp);
+        if (!MakeAdminTempDir(stageDir, sizeof(stageDir)))
+            Fail("Could not stage the uninstaller.");
+        _snprintf(tmpCopy, sizeof(tmpCopy), "%s\\PlaydeckUninstall.exe", stageDir);
         tmpCopy[sizeof(tmpCopy) - 1] = 0;
         if (!CopyFileA(selfPath, tmpCopy, FALSE))
             Fail("Could not stage the uninstaller.");
         _snprintf(cmd, sizeof(cmd), "\"%s\" /uninstall-go", tmpCopy);
         cmd[sizeof(cmd) - 1] = 0;
-        RunHidden(cmd, INFINITE, NULL);
-        ExitProcess(0);
+        if (!RunHidden(cmd, INFINITE, &rc))
+            rc = 1;
+        DeleteFileA(tmpCopy);
+        RemoveDirectoryA(stageDir);
+        ExitProcess(rc);
     }
     g_noPause = 1;
     DoUninstallGo(selfPath);
 }
 
-static void KillRunningApp(void) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32 pe;
-    DWORD selfPid;
-    if (snap == INVALID_HANDLE_VALUE)
-        return;
-    pe.dwSize = sizeof(pe);
-    selfPid = GetCurrentProcessId();
-    if (Process32First(snap, &pe)) {
-        do {
-            if (pe.th32ProcessID != selfPid && StrCaseEq(pe.szExeFile, APP_EXE_NAME)) {
-                HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE,
-                                       FALSE, pe.th32ProcessID);
-                if (h) {
-                    TerminateProcess(h, 1);
-                    WaitForSingleObject(h, 5000);
-                    CloseHandle(h);
-                    printf("  Closed a running copy of %s (pid %lu).\n",
-                           APP_EXE_NAME, (unsigned long)pe.th32ProcessID);
-                }
-            }
-        } while (Process32Next(snap, &pe));
+static int LaunchUnelevated(const char *target, const char *workDir) {
+    HWND shell = GetShellWindow();
+    DWORD pid = 0;
+    HANDLE hProc = NULL, hToken = NULL, hDup = NULL;
+    wchar_t wTarget[MAX_PATH], wWork[MAX_PATH], wCmd[MAX_PATH + 4];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    int ok = 0;
+    if (!shell)
+        return 0;
+    GetWindowThreadProcessId(shell, &pid);
+    if (!pid)
+        return 0;
+    hProc = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid);
+    if (!hProc)
+        return 0;
+    if (OpenProcessToken(hProc, TOKEN_DUPLICATE, &hToken) &&
+        DuplicateTokenEx(hToken, MAXIMUM_ALLOWED, NULL,
+                         SecurityImpersonation, TokenPrimary, &hDup)) {
+        MultiByteToWideChar(CP_ACP, 0, target, -1, wTarget, MAX_PATH);
+        MultiByteToWideChar(CP_ACP, 0, workDir, -1, wWork, MAX_PATH);
+        _snwprintf(wCmd, sizeof(wCmd) / sizeof(wCmd[0]), L"\"%s\"", wTarget);
+        wCmd[sizeof(wCmd) / sizeof(wCmd[0]) - 1] = 0;
+        memset(&si, 0, sizeof(si));
+        si.cb = sizeof(si);
+        si.lpDesktop = L"winsta0\\default";
+        memset(&pi, 0, sizeof(pi));
+        if (CreateProcessWithTokenW(hDup, 0, wTarget, wCmd, 0, NULL, wWork,
+                                    &si, &pi)) {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            ok = 1;
+        }
     }
-    CloseHandle(snap);
+    if (hDup) CloseHandle(hDup);
+    if (hToken) CloseHandle(hToken);
+    CloseHandle(hProc);
+    return ok;
 }
 
 static void DoInstall(const char *selfPath) {
-    char tmp[MAX_PATH];
+    char stageDir[MAX_PATH];
     char appDir[MAX_PATH], zipPath[MAX_PATH];
     char installDir[MAX_PATH];
-    char cmd[4096], selfCopy[MAX_PATH];
+    char cmd[4096], selfCopy[MAX_PATH], robocopyExe[MAX_PATH];
     char startMenu[MAX_PATH], desktop[MAX_PATH], link[MAX_PATH], target[MAX_PATH];
     DWORD rc;
 
@@ -391,20 +576,23 @@ static void DoInstall(const char *selfPath) {
         RelaunchElevated(selfPath, g_silent ? "/silent" : NULL);
     }
 
-    GetTempDir(tmp, sizeof(tmp));
     GetInstallDir(installDir, sizeof(installDir));
 
     printf("[1/2] Extracting application files...\n");
-    _snprintf(appDir, sizeof(appDir), "%spdapp", tmp);
+    if (!MakeAdminTempDir(stageDir, sizeof(stageDir)))
+        Fail("Could not create a temporary folder.");
+    _snprintf(appDir, sizeof(appDir), "%s\\app", stageDir);
     appDir[sizeof(appDir) - 1] = 0;
-    _snprintf(zipPath, sizeof(zipPath), "%spdapp.zip", tmp);
+    _snprintf(zipPath, sizeof(zipPath), "%s\\payload.zip", stageDir);
     zipPath[sizeof(zipPath) - 1] = 0;
-    if (!ExtractPayload(selfPath, appDir, zipPath))
+    if (!ExtractPayload(selfPath, appDir, zipPath)) {
+        RemoveTree(stageDir);
         Fail("Could not extract the application files.");
-    _snprintf(target, sizeof(target), "%s\\%s", appDir, APP_EXE_NAME);
-    target[sizeof(target) - 1] = 0;
-    if (GetFileAttributesA(target) == INVALID_FILE_ATTRIBUTES)
-        Fail("Setup files are incomplete (application not found).");
+    }
+    if (!VerifyExtracted(appDir)) {
+        RemoveTree(stageDir);
+        Fail("Setup files are incomplete or unexpected.");
+    }
     printf("  Done.\n\n");
 
     printf("[2/2] Installing to %s...\n", installDir);
@@ -413,45 +601,20 @@ static void DoInstall(const char *selfPath) {
     {
         char selfDir[MAX_PATH];
         DirNameOf(selfPath, selfDir, sizeof(selfDir));
-        if (!StrCaseEq(selfDir, installDir)) {
-            _snprintf(cmd, sizeof(cmd),
-                      "cmd.exe /c rmdir /s /q \"%s\"", installDir);
-            cmd[sizeof(cmd) - 1] = 0;
-            RunHidden(cmd, 60000, NULL);
-        }
+        if (!StrCaseEq(selfDir, installDir))
+            RemoveTree(installDir);
     }
     CreateDirectoryA(installDir, NULL);
+    SysPath(robocopyExe, sizeof(robocopyExe), "robocopy.exe");
     _snprintf(cmd, sizeof(cmd),
-              "robocopy \"%s\" \"%s\" /E /NFL /NDL /NJH /NJS /NC /NS /R:2 /W:2 /XF *.pdb",
-              appDir, installDir);
+              "\"%s\" \"%s\" \"%s\" /E /NFL /NDL /NJH /NJS /NC /NS /R:2 /W:2 /XF *.pdb",
+              robocopyExe, appDir, installDir);
     cmd[sizeof(cmd) - 1] = 0;
+    rc = 0;
     if (!RunHidden(cmd, 300000, &rc) || rc >= 8) {
         printf("  File copy failed (robocopy code %lu).\n", (unsigned long)rc);
+        RemoveTree(stageDir);
         Fail("Could not copy the application files.");
-    }
-
-    {
-        static const char *siblings[] = {
-            "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll",
-            "PresentationNative_cor3.dll", "vcruntime140_cor3.dll",
-            "wpfgfx_cor3.dll", "app.ico",
-        };
-        char selfDir2[MAX_PATH];
-        int i;
-        DirNameOf(selfPath, selfDir2, sizeof(selfDir2));
-        if (!StrCaseEq(selfDir2, installDir)) {
-            for (i = 0; i < (int)(sizeof(siblings) / sizeof(siblings[0])); i++) {
-                char src[MAX_PATH], dst[MAX_PATH];
-                _snprintf(src, sizeof(src), "%s\\%s", selfDir2, siblings[i]);
-                src[sizeof(src) - 1] = 0;
-                _snprintf(dst, sizeof(dst), "%s\\%s", installDir, siblings[i]);
-                dst[sizeof(dst) - 1] = 0;
-                if (GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES) {
-                    if (CopyFileA(src, dst, FALSE))
-                        printf("  Installed sibling %s.\n", siblings[i]);
-                }
-            }
-        }
     }
 
     _snprintf(selfCopy, sizeof(selfCopy), "%s\\%s", installDir, INSTALLER_SELF_NAME);
@@ -460,6 +623,10 @@ static void DoInstall(const char *selfPath) {
 
     _snprintf(target, sizeof(target), "%s\\%s", installDir, APP_EXE_NAME);
     target[sizeof(target) - 1] = 0;
+    if (GetFileAttributesA(target) == INVALID_FILE_ATTRIBUTES) {
+        RemoveTree(stageDir);
+        Fail("Install did not finish (application not found).");
+    }
     if (SUCCEEDED(SHGetFolderPathA(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, startMenu))) {
         _snprintf(link, sizeof(link), "%s\\%s.lnk", startMenu, APP_DISPLAY_NAME);
         link[sizeof(link) - 1] = 0;
@@ -476,10 +643,7 @@ static void DoInstall(const char *selfPath) {
     WriteUninstallKey(installDir, selfCopy);
     printf("  Registered in Add/Remove Programs.\n\n");
 
-    DeleteFileA(zipPath);
-    _snprintf(cmd, sizeof(cmd), "cmd.exe /c rmdir /s /q \"%s\"", appDir);
-    cmd[sizeof(cmd) - 1] = 0;
-    RunHidden(cmd, 60000, NULL);
+    RemoveTree(stageDir);
 
     printf("==============================================================\n");
     printf("  %s installed successfully!\n", APP_DISPLAY_NAME);
@@ -488,7 +652,8 @@ static void DoInstall(const char *selfPath) {
 
     if (!g_silent) {
         printf("  Launching %s...\n", APP_DISPLAY_NAME);
-        ShellExecuteA(NULL, "open", target, NULL, installDir, SW_SHOWNORMAL);
+        if (!LaunchUnelevated(target, installDir))
+            printf("  Open %s from the Start Menu.\n", APP_DISPLAY_NAME);
     }
     PauseExit(0);
 }

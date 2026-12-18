@@ -16,10 +16,25 @@ namespace Playdeck.Services
 
         private static HttpClient CreateHttp()
         {
-            var http = new HttpClient();
+            var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            var http = new HttpClient(handler);
             http.DefaultRequestHeaders.UserAgent.ParseAdd("Playdeck/0.1");
             http.Timeout = TimeSpan.FromSeconds(20);
             return http;
+        }
+
+        private static bool AllowedArtUrl(string url)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+            if (!uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+                return false;
+            string host = uri.Host;
+            return host.Equals("cdn.cloudflare.steamstatic.com", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".steamstatic.com", StringComparison.OrdinalIgnoreCase)
+                || host.Equals("images.igdb.com", StringComparison.OrdinalIgnoreCase)
+                || host.Equals("www.gamerevolution.com", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".rbxcdn.com", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".roblox.com", StringComparison.OrdinalIgnoreCase);
         }
 
         public static string SteamArtUrl(long appId, string kind)
@@ -29,16 +44,47 @@ namespace Playdeck.Services
 
         public static async Task<string> DownloadAsync(string url, string fileName)
         {
-            if (string.IsNullOrEmpty(url)) return "";
+            if (string.IsNullOrEmpty(url) || !AllowedArtUrl(url)) return "";
             try
             {
                 Directory.CreateDirectory(Store.ArtDir);
+                fileName = Path.GetFileName(fileName);
+                if (string.IsNullOrEmpty(fileName)) return "";
                 string path = Path.Combine(Store.ArtDir, fileName);
                 if (File.Exists(path) && new FileInfo(path).Length > 0) return fileName;
-                byte[] bytes = await Http.GetByteArrayAsync(url);
-                if (bytes.Length < 500) return "";
-                File.WriteAllBytes(path, bytes);
-                return fileName;
+                string current = url;
+                for (int hop = 0; hop < 4; hop++)
+                {
+                    using var resp = await Http.GetAsync(current,
+                        HttpCompletionOption.ResponseHeadersRead);
+                    int status = (int)resp.StatusCode;
+                    if (status >= 300 && status < 400
+                        && resp.Headers.Location != null)
+                    {
+                        current = new Uri(new Uri(current),
+                            resp.Headers.Location).AbsoluteUri;
+                        if (!AllowedArtUrl(current)) return "";
+                        continue;
+                    }
+                    if (!resp.IsSuccessStatusCode) return "";
+                    if (resp.Content.Headers.ContentLength > 15 * 1024 * 1024)
+                        return "";
+                    using var stream = await resp.Content.ReadAsStreamAsync();
+                    using var memory = new MemoryStream();
+                    byte[] buffer = new byte[81920];
+                    int read;
+                    while ((read = await stream.ReadAsync(buffer, 0,
+                        buffer.Length)) > 0)
+                    {
+                        if (memory.Length + read > 15 * 1024 * 1024) return "";
+                        memory.Write(buffer, 0, read);
+                    }
+                    byte[] bytes = memory.ToArray();
+                    if (bytes.Length < 500) return "";
+                    File.WriteAllBytes(path, bytes);
+                    return fileName;
+                }
+                return "";
             }
             catch { return ""; }
         }

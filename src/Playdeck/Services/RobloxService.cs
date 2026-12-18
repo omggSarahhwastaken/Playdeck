@@ -66,7 +66,9 @@ namespace Playdeck.Services
         public void ClearCookie()
         {
             _cookies.SetCookies(new Uri("https://www.roblox.com"),
-                ".ROBLOSECURITY=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/");
+                ".ROBLOSECURITY=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=.roblox.com");
+            _cookies.SetCookies(new Uri("https://www.roblox.com"),
+                ".ROBLOSECURITY=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; domain=www.roblox.com");
             IsLoggedIn = false;
             CurrentUser = null;
         }

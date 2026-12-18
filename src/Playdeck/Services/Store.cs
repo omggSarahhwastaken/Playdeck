@@ -13,7 +13,9 @@ namespace Playdeck.Services
         public static readonly string DataDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Playdeck");
         public static readonly string ArtDir = Path.Combine(DataDir, "Art");
+        public static readonly string WebViewDir = Path.Combine(DataDir, "WebView2");
         private static readonly string LibraryPath = Path.Combine(DataDir, "library.json");
+        private static readonly string ClearLoginMarker = Path.Combine(DataDir, "clear-login");
 
         public static LibraryData Load()
         {
@@ -63,6 +65,68 @@ namespace Playdeck.Services
                 else File.Move(tmp, LibraryPath);
             }
             catch { }
+        }
+
+        public static void ScrubBackup()
+        {
+            try
+            {
+                if (File.Exists(LibraryPath))
+                    File.Copy(LibraryPath, LibraryPath + ".bak", true);
+            }
+            catch { }
+        }
+
+        public static void MarkClearWebViewProfile()
+        {
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                File.WriteAllText(ClearLoginMarker, "");
+            }
+            catch { }
+        }
+
+        public static async System.Threading.Tasks.Task ClearWebViewProfileAsync()
+        {
+            try
+            {
+                Directory.CreateDirectory(DataDir);
+                File.WriteAllText(ClearLoginMarker, "");
+            }
+            catch { }
+            for (int i = 0; i < 10; i++)
+            {
+                try
+                {
+                    if (Directory.Exists(WebViewDir))
+                        Directory.Delete(WebViewDir, true);
+                    if (!Directory.Exists(WebViewDir))
+                    {
+                        try { File.Delete(ClearLoginMarker); } catch { }
+                        return;
+                    }
+                }
+                catch { }
+                await System.Threading.Tasks.Task.Delay(500);
+            }
+        }
+
+        public static async System.Threading.Tasks.Task ClearWebViewProfileIfMarkedAsync()
+        {
+            if (!File.Exists(ClearLoginMarker)) return;
+            for (int i = 0; i < 10; i++)
+            {
+                try
+                {
+                    if (Directory.Exists(WebViewDir))
+                        Directory.Delete(WebViewDir, true);
+                    if (!Directory.Exists(WebViewDir)) break;
+                }
+                catch { }
+                await System.Threading.Tasks.Task.Delay(500);
+            }
+            try { File.Delete(ClearLoginMarker); } catch { }
         }
 
         public static string Protect(string plain)

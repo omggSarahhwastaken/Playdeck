@@ -16,11 +16,11 @@ Hovering a game makes it the big preview and the background changes to that game
 
 Your library and settings live in `%LOCALAPPDATA%\Playdeck`.
 
-Building it needs the .NET 8 SDK and zig for the installer.
+Building it needs the .NET 10 SDK and zig for the installer.
 
 ```
 dotnet publish src/Playdeck/Playdeck.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:EnableWindowsTargeting=true -o publish
-python3 installer/build_installer.py . <zig> PlaydeckSetup_x64.exe --payload-dir publish --native-dll-dir src/Playdeck/bin/Release/net8.0-windows10.0.17763/win-x64
+python3 installer/build_installer.py . <zig> PlaydeckSetup_x64.exe --payload-dir publish --native-dll-dir src/Playdeck/bin/Release/net10.0-windows10.0.17763/win-x64
 ```
 
 The native DLLs have to go in the payload next to Playdeck.exe. The ones the single-file exe extracts on its own do not load on some PCs.

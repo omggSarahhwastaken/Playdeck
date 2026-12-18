@@ -136,6 +136,16 @@ namespace Playdeck
             SetupTray();
             Closed += (s, e) =>
             {
+                if (_data != null && _data.Settings.DontStayLoggedIn)
+                {
+                    CredentialStore.Delete();
+                    _data.Settings.EncryptedCookie = "";
+                    _data.Settings.RobloxUsername = "";
+                    _data.Settings.RobloxUserId = 0;
+                    Store.Save(_data);
+                    Store.ScrubBackup();
+                    Store.MarkClearWebViewProfile();
+                }
                 ReleaseKeepAwake();
                 if (_tray != null)
                 {
@@ -232,11 +242,11 @@ namespace Playdeck
             if (!_data.Settings.LaunchDefaultsMigrated)
             {
                 _data.Settings.OnGameLaunch = "Minimize";
-                _data.Settings.StartWithWindows = true;
                 _data.Settings.LaunchDefaultsMigrated = true;
                 Store.Save(_data);
-                SetStartWithWindows(true);
             }
+            if (!_data.Settings.FirstRunDone && _data.Settings.StartWithWindows)
+                SetStartWithWindows(true);
             _steamUpdates = Scanner.SteamUpdatesPending();
             var ordered = OrderedGames();
             if (ordered.Count > 0) _selected = ordered[0];
@@ -1423,7 +1433,10 @@ namespace Playdeck
                     HideGameMenu();
                     try
                     {
-                        Process.Start(new ProcessStartInfo("explorer.exe",
+                        string explorer = Path.Combine(
+                            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                            "explorer.exe");
+                        Process.Start(new ProcessStartInfo(explorer,
                             "\"" + folder + "\"") { UseShellExecute = true });
                     }
                     catch { ShowToast("Could not open that folder."); }
@@ -2014,7 +2027,7 @@ namespace Playdeck
             {
                 string url = "roblox://experiences/start?placeId=" + placeId;
                 if (!string.IsNullOrEmpty(gameInstanceId))
-                    url += "&gameInstanceId=" + gameInstanceId;
+                    url += "&gameInstanceId=" + Uri.EscapeDataString(gameInstanceId);
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
                 ShowToast("Joining game");
                 AfterLaunch();
@@ -2528,9 +2541,15 @@ namespace Playdeck
                 List<FoundGame> found = allDrives
                     ? await Scanner.ScanAllAsync(_scanCts.Token, s => ((IProgress<string>)progress).Report(s))
                     : await Scanner.ScanCommonAsync(_scanCts.Token, s => ((IProgress<string>)progress).Report(s));
+                var exeNew = found.Where(f => f.SteamAppId == 0
+                    && !IsAlreadyInLibrary(f)).ToList();
+                bool addExe = exeNew.Count == 0
+                    || await ConfirmScanAsync(exeNew);
                 int added = 0;
                 foreach (var f in found)
                 {
+                    if (f.SteamAppId == 0 && !IsAlreadyInLibrary(f) && !addExe)
+                        continue;
                     if (AddFoundGame(f)) added++;
                 }
                 Store.Save(_data);
@@ -2553,6 +2572,50 @@ namespace Playdeck
                 CloseDialog(false);
                 ShowMessage("Scan failed", ex.Message);
             }
+        }
+
+        private bool IsAlreadyInLibrary(FoundGame found)
+        {
+            string catalogKey = found.Catalog?.Key ?? "";
+            return _data.Games.Any(g =>
+                (!string.IsNullOrEmpty(catalogKey) && g.CatalogKey == catalogKey)
+                || (found.SteamAppId > 0 && g.SteamAppId == found.SteamAppId)
+                || (!string.IsNullOrEmpty(found.ExePath)
+                    && string.Equals(g.ExePath, found.ExePath, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        private Task<bool> ConfirmScanAsync(List<FoundGame> games)
+        {
+            _dialogResult = new TaskCompletionSource<bool>();
+            ShowDialog(panel =>
+            {
+                panel.Children.Add(DialogTitle("Add these games?"));
+                panel.Children.Add(DialogBody(
+                    "Playdeck found these on your PC. " +
+                    "Check the file paths look right before adding them."));
+                foreach (var f in games)
+                {
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = f.Catalog?.Name ?? f.SteamName,
+                        FontSize = 16,
+                        FontWeight = FontWeights.SemiBold,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 10, 0, 2),
+                    });
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = f.ExePath,
+                        FontSize = 13,
+                        Foreground = new SolidColorBrush(Color.FromRgb(0x9A, 0xA4, 0xAE)),
+                        TextWrapping = TextWrapping.Wrap,
+                    });
+                }
+                panel.Children.Add(DialogButtons(
+                    ("Cancel", false, () => CloseDialog(false)),
+                    ("Add games", true, () => CloseDialog(true))));
+            });
+            return _dialogResult.Task;
         }
 
         private bool AddFoundGame(FoundGame found)
@@ -3044,7 +3107,25 @@ namespace Playdeck
         {
             try
             {
-                string cookie = Store.Unprotect(_data.Settings.EncryptedCookie);
+                string cookie = CredentialStore.Read();
+                if (string.IsNullOrEmpty(cookie))
+                {
+                    cookie = Store.Unprotect(_data.Settings.EncryptedCookie);
+                    if (!string.IsNullOrEmpty(cookie)
+                        && CredentialStore.Write(cookie,
+                            _data.Settings.RobloxUsername))
+                    {
+                        _data.Settings.EncryptedCookie = "";
+                        Store.Save(_data);
+                        Store.ScrubBackup();
+                    }
+                }
+                else if (!string.IsNullOrEmpty(_data.Settings.EncryptedCookie))
+                {
+                    _data.Settings.EncryptedCookie = "";
+                    Store.Save(_data);
+                    Store.ScrubBackup();
+                }
                 if (string.IsNullOrEmpty(cookie)) return;
                 _roblox.SetCookie(cookie);
                 var user = await _roblox.GetAuthenticatedUserAsync();
@@ -3070,10 +3151,13 @@ namespace Playdeck
             {
                 _roblox.SetCookie(window.SessionCookie);
                 var user = await _roblox.GetAuthenticatedUserAsync();
-                _data.Settings.EncryptedCookie = Store.Protect(window.SessionCookie);
+                _data.Settings.EncryptedCookie =
+                    CredentialStore.Write(window.SessionCookie, user.Username)
+                        ? "" : Store.Protect(window.SessionCookie);
                 _data.Settings.RobloxUsername = user.Username;
                 _data.Settings.RobloxUserId = user.Id;
                 Store.Save(_data);
+                Store.ScrubBackup();
                 UpdateMenuStatus();
                 ShowToast("Logged in as " + user.Username);
                 _friendsTimer.Start();
@@ -3087,13 +3171,16 @@ namespace Playdeck
             }
         }
 
-        private void RobloxLogout_Click(object sender, RoutedEventArgs e)
+        private async void RobloxLogout_Click(object sender, RoutedEventArgs e)
         {
             _roblox.ClearCookie();
+            CredentialStore.Delete();
             _data.Settings.EncryptedCookie = "";
             _data.Settings.RobloxUsername = "";
             _data.Settings.RobloxUserId = 0;
             Store.Save(_data);
+            Store.ScrubBackup();
+            await Store.ClearWebViewProfileAsync();
             _friendsTimer.Stop();
             FriendsBadge.Visibility = Visibility.Collapsed;
             FriendsList.Children.Clear();
@@ -3352,6 +3439,9 @@ namespace Playdeck
             SettingsList.Children.Add(SettingRow("Tile size",
                 st.TileSize,
                 () => { st.TileSize = Cycle(st.TileSize, "Small", "Medium", "Large"); SaveSettings(); RenderCapsules(); }));
+            SettingsList.Children.Add(SettingRow("Stay logged in to Roblox",
+                OnOff(!st.DontStayLoggedIn),
+                () => { st.DontStayLoggedIn = !st.DontStayLoggedIn; SaveSettings(); }));
             SettingsList.Children.Add(SettingRow("Start with Windows",
                 OnOff(st.StartWithWindows),
                 () => { st.StartWithWindows = !st.StartWithWindows; SetStartWithWindows(st.StartWithWindows); SaveSettings(); }));
