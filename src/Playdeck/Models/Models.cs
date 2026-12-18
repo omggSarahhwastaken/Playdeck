@@ -59,8 +59,6 @@ namespace Playdeck.Models
     public class AppSettings
     {
         public bool FirstRunDone { get; set; }
-        public bool WatchbloxPromptDone { get; set; }
-        public bool UseWatchbloxLogin { get; set; }
         public string EncryptedCookie { get; set; } = "";
         public string RobloxUsername { get; set; } = "";
         public long RobloxUserId { get; set; }

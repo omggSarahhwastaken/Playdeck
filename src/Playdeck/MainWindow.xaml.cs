@@ -254,8 +254,6 @@ namespace Playdeck
             {
                 _data.Settings.FirstRunDone = true;
                 Store.Save(_data);
-                if (!_roblox.IsLoggedIn && Store.WatchbloxInstalled())
-                    await OfferWatchbloxLoginAsync();
                 if (_data.Games.Count == 0)
                 {
                     bool scan = await PromptAsync("Find your games",
@@ -264,10 +262,6 @@ namespace Playdeck
                         "Scan for games", "Not now");
                     if (scan) await RunScanAsync(false);
                 }
-            }
-            else if (_data.Settings.UseWatchbloxLogin && !_roblox.IsLoggedIn)
-            {
-                await TryWatchbloxLoginAsync(prompt: false);
             }
 
             if (_roblox.IsLoggedIn)
@@ -3050,11 +3044,6 @@ namespace Playdeck
         {
             try
             {
-                if (_data.Settings.UseWatchbloxLogin)
-                {
-                    await TryWatchbloxLoginAsync(prompt: false);
-                    return;
-                }
                 string cookie = Store.Unprotect(_data.Settings.EncryptedCookie);
                 if (string.IsNullOrEmpty(cookie)) return;
                 _roblox.SetCookie(cookie);
@@ -3070,66 +3059,6 @@ namespace Playdeck
             UpdateMenuStatus();
         }
 
-        private async Task<bool> TryWatchbloxLoginAsync(bool prompt)
-        {
-            try
-            {
-                string cookie = Store.ReadWatchbloxCookie();
-                if (string.IsNullOrEmpty(cookie))
-                {
-                    if (prompt) ShowToast("No Watchblox login found on this PC.");
-                    return false;
-                }
-                var probe = new RobloxService();
-                probe.SetCookie(cookie);
-                var user = await probe.GetAuthenticatedUserAsync();
-                if (prompt)
-                {
-                    bool yes = await PromptAsync("Use your Watchblox login?",
-                        "Found your Watchblox login as " + user.Username + ". " +
-                        "Playdeck can use it to load your Roblox favorites, " +
-                        "recently played games, and friends. It reads the login " +
-                        "from Watchblox each time and never changes Watchblox.",
-                        "Use it", "No thanks");
-                    if (!yes)
-                    {
-                        _data.Settings.WatchbloxPromptDone = true;
-                        Store.Save(_data);
-                        return false;
-                    }
-                }
-                _roblox.SetCookie(cookie);
-                var me = await _roblox.GetAuthenticatedUserAsync();
-                _data.Settings.UseWatchbloxLogin = true;
-                _data.Settings.WatchbloxPromptDone = true;
-                _data.Settings.RobloxUsername = me.Username;
-                _data.Settings.RobloxUserId = me.Id;
-                Store.Save(_data);
-                UpdateMenuStatus();
-                _friendsTimer.Start();
-                await PullRobloxLibraryAsync();
-                await RefreshFriendsAsync();
-                return true;
-            }
-            catch (Exception ex)
-            {
-                if (prompt) ShowMessage("Watchblox login", "Could not use that login. " + ex.Message);
-                return false;
-            }
-        }
-
-        private async Task OfferWatchbloxLoginAsync()
-        {
-            if (_data.Settings.WatchbloxPromptDone) return;
-            await TryWatchbloxLoginAsync(prompt: true);
-        }
-
-        private async void UseWatchblox_Click(object sender, RoutedEventArgs e)
-        {
-            MenuPanel.Visibility = Visibility.Collapsed;
-            await TryWatchbloxLoginAsync(prompt: true);
-        }
-
         private async void RobloxLogin_Click(object sender, RoutedEventArgs e)
         {
             MenuPanel.Visibility = Visibility.Collapsed;
@@ -3142,7 +3071,6 @@ namespace Playdeck
                 _roblox.SetCookie(window.SessionCookie);
                 var user = await _roblox.GetAuthenticatedUserAsync();
                 _data.Settings.EncryptedCookie = Store.Protect(window.SessionCookie);
-                _data.Settings.UseWatchbloxLogin = false;
                 _data.Settings.RobloxUsername = user.Username;
                 _data.Settings.RobloxUserId = user.Id;
                 Store.Save(_data);
@@ -3163,7 +3091,6 @@ namespace Playdeck
         {
             _roblox.ClearCookie();
             _data.Settings.EncryptedCookie = "";
-            _data.Settings.UseWatchbloxLogin = false;
             _data.Settings.RobloxUsername = "";
             _data.Settings.RobloxUserId = 0;
             Store.Save(_data);
@@ -3333,16 +3260,13 @@ namespace Playdeck
         {
             int count = _data.Games.Count;
             string login = _roblox.IsLoggedIn && _roblox.CurrentUser != null
-                ? "Logged in as " + _roblox.CurrentUser.Username
-                    + (_data.Settings.UseWatchbloxLogin ? " through Watchblox." : ".")
+                ? "Logged in as " + _roblox.CurrentUser.Username + "."
                 : "Not logged in to Roblox.";
             MenuStatus.Text = "v" + Updater.CurrentVersion + ". " + count
                 + (count == 1 ? " game. " : " games. ") + login;
             MenuRobloxButton.Visibility = _roblox.IsLoggedIn
                 ? Visibility.Collapsed : Visibility.Visible;
             MenuRobloxLogoutButton.Visibility = _roblox.IsLoggedIn
-                ? Visibility.Visible : Visibility.Collapsed;
-            MenuWatchbloxButton.Visibility = !_roblox.IsLoggedIn && Store.WatchbloxInstalled()
                 ? Visibility.Visible : Visibility.Collapsed;
             if (!_roblox.IsLoggedIn)
             {

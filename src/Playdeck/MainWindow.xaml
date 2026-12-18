@@ -425,9 +425,6 @@
                             Click="CheckMissing_Click"/>
                     <Button x:Name="MenuRobloxButton" Content="Log in with Roblox"
                             Style="{StaticResource MenuRowButton}" Click="RobloxLogin_Click"/>
-                    <Button x:Name="MenuWatchbloxButton" Content="Use Watchblox login"
-                            Style="{StaticResource MenuRowButton}" Click="UseWatchblox_Click"
-                            Visibility="Collapsed"/>
                     <Button x:Name="MenuRobloxLogoutButton" Content="Log out of Roblox"
                             Style="{StaticResource MenuRowButton}" Click="RobloxLogout_Click"
                             Visibility="Collapsed"/>

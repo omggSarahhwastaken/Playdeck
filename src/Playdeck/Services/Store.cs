@@ -85,30 +85,5 @@ namespace Playdeck.Services
             catch { return ""; }
         }
 
-        public static string ReadWatchbloxCookie()
-        {
-            try
-            {
-                string path = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "Watchblox", "settings.json");
-                if (!File.Exists(path)) return "";
-                using var doc = JsonDocument.Parse(File.ReadAllText(path));
-                if (doc.RootElement.TryGetProperty("EncryptedCookie", out var el)
-                    && el.ValueKind == JsonValueKind.String)
-                {
-                    return Unprotect(el.GetString() ?? "");
-                }
-            }
-            catch { }
-            return "";
-        }
-
-        public static bool WatchbloxInstalled()
-        {
-            string dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Watchblox");
-            return Directory.Exists(dir);
-        }
     }
 }
